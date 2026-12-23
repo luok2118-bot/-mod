@@ -1,3 +1,4 @@
+local sounds = require("prototypes.sounds")
 -- 由实体的正常死亡流程触发，回滚或拆除时不播放爆炸。
 local graphics = "__pacific-rim__/graphics/entity/"
 
@@ -18,11 +19,9 @@ local function wreck(model, row, art)
   }
 end
 
-local function destruction(model, art, sound_name, color)
+local function destruction(model, art, color)
   local name = "pacific-rim-" .. model
   local icon = "__pacific-rim__/graphics/icons/" .. model .. ".png"
-  -- 仅借用原版音效，不继承爆炸的触发器或伤害。
-  local sound_source = data.raw.explosion[sound_name] or data.raw.explosion["explosion"]
   data:extend({
     {
       type = "explosion",
@@ -39,7 +38,7 @@ local function destruction(model, art, sound_name, color)
       }},
       rotate = false,
       scale_animation_speed = false,
-      sound = sound_source and table.deepcopy(sound_source.sound),
+      sound = sounds.burst(model),
       light = {intensity = 0.7, size = art.light_size, color = color},
       light_intensity_factor_initial = 1,
       light_intensity_peak_end_progress = 0.12,
@@ -67,7 +66,7 @@ local function destruction(model, art, sound_name, color)
   })
 end
 
-destruction("gpt", mech, "big-explosion", {r = 1, g = 0.60, b = 0.18})
-destruction("claude", mech, "explosion", {r = 1, g = 0.33, b = 0.09})
-destruction("deepseek", mech, "big-explosion", {r = 0.36, g = 0.78, b = 1})
-destruction("frontline", frontline, "big-explosion", {r = 1, g = 0.55, b = 0.22})
+destruction("gpt", mech, {r = 1, g = 0.60, b = 0.18})
+destruction("claude", mech, {r = 1, g = 0.33, b = 0.09})
+destruction("deepseek", mech, {r = 0.36, g = 0.78, b = 1})
+destruction("frontline", frontline, {r = 1, g = 0.55, b = 0.22})

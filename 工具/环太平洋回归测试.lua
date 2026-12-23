@@ -15,7 +15,7 @@ end
 data = {raw = {
   ["assembling-machine"] = {["assembling-machine-2"] = {type = "assembling-machine"}},
   unit = {["medium-biter"] = weapon(35)},
-  gun = {["submachine-gun"] = weapon(6), ["rocket-launcher"] = weapon(40)},
+  gun = {["submachine-gun"] = weapon(6), ["rocket-launcher"] = weapon(60)},
   ammo = {["firearm-magazine"] = {ammo_type = {}}, rocket = {ammo_type = {}}},
   module = {["speed-module"] = {category = "speed"}, ["efficiency-module"] = {category = "efficiency"}},
   explosion = {explosion = {}},
@@ -57,6 +57,41 @@ for _, name in ipairs({"pacific-rim", prefix .. "claude", prefix .. "deepseek"})
 end
 for _, name in ipairs({"frontline", "gpt", "claude", "deepseek"}) do assert(unlocked[prefix .. name]) end
 print("通过：三项科技、四个解锁、五个配方和机甲原型")
+
+local sounds = {}
+local function check_sound(sound)
+  for _, clip in ipairs(sound.variations or {sound}) do
+    local file = clip.filename:gsub("__pacific%-rim__/", root)
+    local stream = assert(io.open(file, "rb"))
+    assert(stream:read(4) == "OggS", file)
+    stream:close()
+    assert(clip.volume > 0 and clip.volume <= 1)
+    sounds[file] = true
+  end
+end
+for _, model in ipairs(models) do
+  local unit = data.raw.unit[prefix .. model .. "-mech"]
+  local attack = unit.attack_parameters
+  assert(unit.walking_sound.aggregation.max_count == 2)
+  assert(attack.sound.aggregation.remove and not attack.cyclic_sound)
+  for _, layer in ipairs(attack.animation.layers) do
+    assert(math.abs(layer.animation_speed * attack.cooldown - layer.frame_count) < 0.001)
+  end
+  check_sound(unit.walking_sound)
+  check_sound(attack.sound)
+  check_sound(data.raw.explosion[unit.dying_explosion].sound)
+end
+local core = data.raw["assembling-machine"][prefix .. "deployer"]
+check_sound(core.working_sound.sound)
+check_sound(data.raw.explosion[prefix .. "frontline-explosion"].sound)
+for _, cue in ipairs({"gate", "lock"}) do check_sound(data.raw.sound[prefix .. "frontline-" .. cue]) end
+local files = 0
+for _ in pairs(sounds) do files = files + 1 end
+assert(files == 18)
+assert(not data.raw.gun["submachine-gun"].attack_parameters.damage_modifier)
+assert(data.raw.gun["rocket-launcher"].attack_parameters.cooldown == 60)
+assert(data.raw.unit["medium-biter"].attack_parameters.cooldown == 35)
+print("通过：18 个音效文件、并发限制、武器与动画同步、原版武器参数未改变")
 
 local events = {}
 storage = {}
@@ -118,6 +153,11 @@ local front = {
   name = prefix .. "frontline", position = {x = 0, y = 0}, unit_number = 1, surface = surface,
   valid = true, health = 2000, max_health = 2000, force = force, get_inventory = function() return inventory end,
 }
+local cues = {}
+surface.play_sound = function(spec)
+  assert(data.raw.sound[spec.path] and spec.position == front.position)
+  cues[#cues + 1] = spec.path
+end
 local function nest(id, x, owner)
   return {valid = true, unit_number = id, position = {x = x, y = 0}, force = owner, health = 100}
 end
@@ -182,6 +222,14 @@ events.on_gui_click{player_index = 1, element = widgets["pr-gpt-minus"]}
 assert(fl.caps.gpt == 49 and fl.batch[1].count + fl.batch[2].count == 50)
 events.change()
 assert(fl.core.crafting_progress == 0.5 and not fl.core.disabled_by_script)
+tick(93)
+fl.core.crafting_progress = 0.79
+tick(96)
+tick(99)
+assert(#cues == 1 and cues[1] == prefix .. "frontline-gate")
+fl.core.crafting_progress = 0.99
+tick(102)
+assert(#cues == 2 and cues[2] == prefix .. "frontline-lock")
 fl.core.products_finished = 1
 tick(105)
 assert(fl.finished and fl.core.disabled_by_script and units == 0 and not next(storage.robots))
@@ -190,6 +238,7 @@ tick(210)
 assert(units == 0)
 tick(225)
 assert(units == 150 and not fl.batch and scans == 0)
+assert(#cues == 2, "等待空间或重试时重复播放了舱门音效")
 local rare = 0
 for _, robot in pairs(storage.robots) do
   if robot.entity.quality == "rare" then rare = rare + 1 end

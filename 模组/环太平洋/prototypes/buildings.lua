@@ -1,3 +1,4 @@
+local sounds = require("prototypes.sounds")
 local bay = require("bay")
 local graphics = "__pacific-rim__/graphics/entity/"
 -- 舱门覆盖原图的 (128,160) 至 (384,512) 区域。
@@ -57,7 +58,9 @@ core.allowed_module_categories = {
   data.raw.module["speed-module"].category,
   data.raw.module["efficiency-module"].category,
 }
-data:extend({core})
+-- 使用部署机的实际工作状态控制循环声，断电或等待空间时不继续空转。
+core.working_sound = sounds.work
+data:extend({core, sounds.door("gate"), sounds.door("lock")})
 
 -- 静止时只画关门的第一帧。运行时由生产进度指定覆盖层的帧号。
 local gate = door("frontline-gate.png")

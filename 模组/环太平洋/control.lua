@@ -369,6 +369,7 @@ local function start_batch(fl, core)
     end
   end
   fl.batch = batch
+  fl.lock_played = nil
   fl.state = "deploying"
   fl.previous_count = core.products_finished
   core.crafting_progress = 0
@@ -446,6 +447,7 @@ local function advance_frontline(fl, tick)
     if core.products_finished == fl.previous_count then return end
     core.disabled_by_script = true
     core.crafting_progress = 0
+    hangar.finish(fl)
     fl.finished = true
   end
   if tick < fl.retry_at then return end

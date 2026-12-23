@@ -50,6 +50,19 @@ local function clamp(t)
   return math.max(0, math.min(1, t))
 end
 
+-- 只响应进度越过阈值的瞬间。画面重建、暂停和阻塞重试都不会重播。
+local function cue(fl, name)
+  local entity = fl.entity
+  entity.surface.play_sound{path = "pacific-rim-frontline-" .. name, position = entity.position}
+end
+
+function hangar.finish(fl)
+  if not fl.lock_played then
+    cue(fl, "lock")
+    fl.lock_played = true
+  end
+end
+
 function hangar.update(fl)
   if not fl.batch or not (fl.core and fl.core.valid) then
     if fl.visuals then hangar.clear(fl) end
@@ -59,6 +72,10 @@ function hangar.update(fl)
   local complete = fl.finished or fl.core.products_finished ~= fl.previous_count
   local p = complete and 1 or fl.core.crafting_progress
   local phase = fl.finished and "blocked" or (p < OPEN_AT and "work" or "gate")
+  if fl.last_progress and fl.last_progress < OPEN_AT and p >= OPEN_AT and not fl.finished then
+    cue(fl, "gate")
+  end
+  if not fl.finished and p >= 0.98 then hangar.finish(fl) end
   if fl.phase ~= phase or (fl.last_progress and p < fl.last_progress) then
     hangar.clear(fl)
     fl.phase, fl.visuals = phase, {}
