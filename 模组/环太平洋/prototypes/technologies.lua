@@ -4,7 +4,7 @@ data:extend({
     type = "technology",
     name = "pacific-rim",
     icon = "__pacific-rim__/graphics/icons/tech.png",
-    icon_size = 128,
+    icon_size = 256,
     effects = {
       {type = "unlock-recipe", recipe = "pacific-rim-frontline"},
       {type = "unlock-recipe", recipe = "pacific-rim-gpt"},
@@ -23,8 +23,8 @@ data:extend({
   {
     type = "technology",
     name = "pacific-rim-claude",
-    icon = "__pacific-rim__/graphics/icons/claude.png",
-    icon_size = 64,
+    icon = "__pacific-rim__/graphics/icons/tech-claude.png",
+    icon_size = 256,
     effects = {
       {type = "unlock-recipe", recipe = "pacific-rim-claude"},
     },
@@ -42,8 +42,8 @@ data:extend({
   {
     type = "technology",
     name = "pacific-rim-deepseek",
-    icon = "__pacific-rim__/graphics/icons/deepseek.png",
-    icon_size = 64,
+    icon = "__pacific-rim__/graphics/icons/tech-deepseek.png",
+    icon_size = 256,
     effects = {
       {type = "unlock-recipe", recipe = "pacific-rim-deepseek"},
     },

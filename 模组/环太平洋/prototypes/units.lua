@@ -1,15 +1,16 @@
 -- 三种机甲单位：复用原版 unit 的 AI 与寻路机制（unit group），由 control.lua 生成并指挥。
-local function mech_animation(filename)
+local function mech_animation(filename, size, frames, rate)
   return {
     filename = "__pacific-rim__/graphics/entity/" .. filename,
     priority = "high",
-    width = 48,
-    height = 48,
-    frame_count = 1,
+    width = size,
+    height = size,
+    frame_count = frames,
+    line_length = frames, -- 从北开始顺时针，每行一个方向
     direction_count = 8,
-    animation_speed = 0.5,
-    scale = 1,
-    shift = {0, 0},
+    animation_speed = rate,
+    scale = 0.375,
+    shift = {0, -0.32},
   }
 end
 
@@ -19,13 +20,14 @@ local function gun_attack(gun, magazine)
   return attack
 end
 
-local function mech(name, icon, animation_file, max_health, speed, attack, collision_half)
-  local animation = mech_animation(animation_file)
-  attack.animation = animation
+local function mech(name, model, attack_frames, max_health, speed, attack, collision_half)
+  -- 步态由移动距离推进，攻击按原武器的冷却时间播放一轮。
+  local run = mech_animation(model .. "-mech.png", 160, 16, 1)
+  attack.animation = mech_animation(model .. "-attack.png", 192, attack_frames, attack_frames / attack.cooldown)
   return {
     type = "unit",
     name = name,
-    icon = "__pacific-rim__/graphics/icons/" .. icon,
+    icon = "__pacific-rim__/graphics/icons/" .. model .. ".png",
     icon_size = 64,
     flags = {"placeable-hostile", "placeable-neutral", "player-creation", "not-flammable"},
     max_health = max_health,
@@ -35,10 +37,10 @@ local function mech(name, icon, animation_file, max_health, speed, attack, colli
     attack_parameters = attack,
     vision_distance = 30,
     movement_speed = speed,
-    distance_per_frame = 0.05,
+    distance_per_frame = 0.18,
     pollution_to_join_attack = 0,
     distraction_cooldown = 300,
-    run_animation = animation,
+    run_animation = run,
     ai_settings = {
       destroy_when_commands_finished = false,
       require_command = true,
@@ -50,8 +52,8 @@ data:extend({
   -- GPT：近战，高血量
   mech(
     "pacific-rim-gpt-mech",
-    "gpt.png",
-    "gpt-mech.png",
+    "gpt",
+    12,
     350,
     0.22,
     table.deepcopy(data.raw.unit["medium-biter"].attack_parameters),
@@ -60,8 +62,8 @@ data:extend({
   -- CLAUDE：机枪，中距离持续输出
   mech(
     "pacific-rim-claude-mech",
-    "claude.png",
-    "claude-mech.png",
+    "claude",
+    6,
     200,
     0.20,
     gun_attack("submachine-gun", "firearm-magazine"),
@@ -70,8 +72,8 @@ data:extend({
   -- DEEPSEEK：导弹，远程高伤害
   mech(
     "pacific-rim-deepseek-mech",
-    "deepseek.png",
-    "deepseek-mech.png",
+    "deepseek",
+    16,
     150,
     0.18,
     gun_attack("rocket-launcher", "rocket"),

@@ -1,6 +1,6 @@
 """生成「环太平洋」Mod 的程序占位 PNG 素材。
 
-只使用 Python 标准库，手写 PNG 编码。输出到 模组/环太平洋/graphics/。
+只使用 Python 标准库，手写 PNG 编码。输出到 .游戏状态/占位图/。
 """
 
 from pathlib import Path
@@ -10,7 +10,7 @@ import zlib
 
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "模组" / "环太平洋" / "graphics"
+OUT = ROOT / ".游戏状态" / "占位图"
 
 
 class Canvas:

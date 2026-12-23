@@ -13,9 +13,9 @@ data:extend({
     inventory_size = 48,
     picture = {
       filename = "__pacific-rim__/graphics/entity/frontline.png",
-      width = 160,
-      height = 160,
-      scale = 1,
+      width = 512,
+      height = 512,
+      scale = 0.3125,
       shift = {0, 0},
     },
   },
