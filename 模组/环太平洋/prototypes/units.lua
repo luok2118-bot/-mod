@@ -1,3 +1,4 @@
+local bay = require("bay")
 -- 三种机甲单位：复用原版 unit 的 AI 与寻路机制（unit group），由 control.lua 生成并指挥。
 local function mech_animation(filename, size, frames, rate)
   return {
@@ -9,7 +10,7 @@ local function mech_animation(filename, size, frames, rate)
     line_length = frames, -- 从北开始顺时针，每行一个方向
     direction_count = 8,
     animation_speed = rate,
-    scale = 0.375,
+    scale = bay.walk_scale,
     shift = {0, -0.32},
   }
 end
@@ -22,7 +23,7 @@ end
 
 local function mech(name, model, attack_frames, max_health, speed, attack, collision_half)
   -- 步态由移动距离推进，攻击按原武器的冷却时间播放一轮。
-  local run = mech_animation(model .. "-mech.png", 160, 16, 1)
+  local run = mech_animation(model .. "-mech.png", bay.walk_size, bay.walk_frames, 1)
   attack.animation = mech_animation(model .. "-attack.png", 192, attack_frames, attack_frames / attack.cooldown)
   return {
     type = "unit",

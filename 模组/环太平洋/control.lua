@@ -1,5 +1,6 @@
 -- 环太平洋 Mod 运行时逻辑：机甲生产、前线集结、派发进攻、视野揭开与自定义 GUI。
 
+local hangar = require("hangar")
 local FRONTLINE_NAME = "pacific-rim-frontline"
 
 local TYPE_ORDER = {"gpt", "claude", "deepseek"}
@@ -77,6 +78,7 @@ local function remove_frontline(key)
   if not fl then
     return
   end
+  hangar.clear(fl)
   if fl.core and fl.core.valid then
     local modules = fl.core.get_module_inventory()
     for _, stack in pairs(modules.get_contents()) do
@@ -102,12 +104,13 @@ local function attack_command(target)
     distraction = DISTRACTION,
   }
 end
-local function spawn_mech(surface, position, force, type_key, quality)
+local function spawn_mech(surface, position, force, type_key, quality, exit)
   local unit_name = UNIT_BY_TYPE[type_key]
   if not unit_name then
     return nil
   end
-  local pos = surface.find_non_colliding_position(unit_name, position, 24, 0.5)
+  local pos = exit and surface.find_non_colliding_position(unit_name, exit, 0.5, 0.25)
+  if not pos then pos = surface.find_non_colliding_position(unit_name, position, 24, 0.5) end
   if not pos then
     return nil
   end
@@ -355,15 +358,32 @@ local function deploy(fl, tick)
       storage.robots[key] = nil
     end
   end
-  for _, stack in ipairs(fl.batch) do
+  -- 先给动画中的各机型安排坡道出口，再按原有规则部署其余成员。
+  local leaders = {}
+  for _, lane in ipairs(hangar.lanes(fl.batch)) do
+    leaders[lane.name] = {x = entity.position.x + lane.x, y = entity.position.y + 3.1}
+  end
+  local function place(stack, exit)
     local kind = stack.name:sub(#"pacific-rim-" + 1)
-    for index = 1, stack.count do
-      local unit = spawn_mech(entity.surface, entity.position, entity.force, kind, stack.quality)
-      if not unit then
-        rollback()
-        return false
-      end
-      members[unit.unit_number] = true
+    local unit = spawn_mech(entity.surface, entity.position, entity.force, kind, stack.quality, exit)
+    if not unit then
+      rollback()
+      return false
+    end
+    members[unit.unit_number] = true
+    return true
+  end
+  local placed = {}
+  for i, stack in ipairs(fl.batch) do
+    local exit = leaders[stack.name]
+    if exit then
+      if not place(stack, exit) then return false end
+      placed[i], leaders[stack.name] = 1, nil
+    end
+  end
+  for i, stack in ipairs(fl.batch) do
+    for _ = 1, stack.count - (placed[i] or 0) do
+      if not place(stack) then return false end
     end
   end
   fl.spawner_blacklist = fl.spawner_blacklist or {}
@@ -474,6 +494,7 @@ script.on_configuration_changed(function()
   scan_surfaces()
   for index in pairs(storage.open_guis) do close_frontline_gui(index) end
   for _, fl in pairs(storage.frontlines) do
+    hangar.clear(fl)
     if fl.gathered then
       fl.gathered, fl.incoming, fl.priority = nil, nil, nil
       fl.state, fl.retry_at = "gathering", 0
@@ -609,11 +630,20 @@ script.on_event(defines.events.on_tick, function(event)
   local tick = event.tick
   if tick % 15 == 0 then
     for key, fl in pairs(storage.frontlines) do
-      if fl.entity.valid then advance_frontline(fl, tick) else remove_frontline(key) end
+      if fl.entity.valid then
+        advance_frontline(fl, tick)
+        hangar.update(fl)
+      else
+        remove_frontline(key)
+      end
     end
     process_robots(tick)
     for key, squad in pairs(storage.squads) do
       if not update_squad(squad, tick) then storage.squads[key] = nil end
+    end
+  elseif tick % 3 == 0 then
+    for _, fl in pairs(storage.frontlines) do
+      if fl.batch and fl.entity.valid then hangar.update(fl) end
     end
   end
   if tick % 30 == 0 then

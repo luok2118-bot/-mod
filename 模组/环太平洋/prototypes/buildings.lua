@@ -1,3 +1,13 @@
+local bay = require("bay")
+local graphics = "__pacific-rim__/graphics/entity/"
+-- 舱门覆盖原图的 (128,160) 至 (384,512) 区域。
+local function door(filename)
+  return {
+    filename = graphics .. filename, width = 256, height = 352,
+    scale = 0.3125, shift = {0, 80 * 5 / 512},
+  }
+end
+
 -- 前线：大型友方建筑，作为机甲的集结地与出发点。点击打开自定义 GUI（见 control.lua）。
 data:extend({
   {
@@ -11,13 +21,10 @@ data:extend({
     collision_box = {{-2.4, -2.4}, {2.4, 2.4}},
     selection_box = {{-2.5, -2.5}, {2.5, 2.5}},
     inventory_size = 48,
-    picture = {
-      filename = "__pacific-rim__/graphics/entity/frontline.png",
-      width = 512,
-      height = 512,
-      scale = 0.3125,
-      shift = {0, 0},
-    },
+    picture = {layers = {
+      {filename = graphics .. "frontline.png", width = 512, height = 512, scale = 0.3125},
+      door("frontline-gate.png"),
+    }},
   },
 })
 
@@ -44,3 +51,25 @@ core.allowed_module_categories = {
   data.raw.module["efficiency-module"].category,
 }
 data:extend({core})
+
+-- 静止时只画关门的第一帧。运行时由生产进度指定覆盖层的帧号。
+local gate = door("frontline-gate.png")
+gate.type, gate.name = "animation", "pacific-rim-gate"
+gate.frame_count, gate.line_length = bay.gate_frames, 8
+local blocked = door("frontline-blocked.png")
+blocked.type, blocked.name = "animation", "pacific-rim-blocked"
+data:extend({
+  gate, blocked,
+  {
+    type = "animation", name = "pacific-rim-work", filename = graphics .. "frontline-work.png",
+    width = 320, height = 320, scale = 0.5, frame_count = bay.work_frames, line_length = 4,
+  },
+})
+for _, model in ipairs({"gpt", "claude", "deepseek"}) do
+  data:extend({{
+    type = "animation", name = "pacific-rim-exit-" .. model,
+    filename = graphics .. model .. "-mech.png", y = 4 * bay.walk_size,
+    width = bay.walk_size, height = bay.walk_size, scale = bay.walk_scale,
+    frame_count = bay.walk_frames, line_length = bay.walk_frames,
+  }})
+end

@@ -1,0 +1,91 @@
+-- 前线的动画只读取批次和生产进度，不创建单位或推进生产。
+local bay = require("bay")
+local hangar = {}
+local OPEN_AT = 0.76
+
+function hangar.clear(fl)
+  for _, object in pairs(fl.visuals or {}) do
+    if object.valid then object.destroy() end
+  end
+  fl.visuals, fl.phase, fl.last_progress = nil, nil, nil
+end
+
+-- 每种机型展示一台，前两台向两侧分流，最后一台走中间。
+-- 同一机型的不同品质共用出口，编制取自已扣料的清单。
+function hangar.lanes(batch)
+  local lanes, seen = {}, {}
+  for _, stack in ipairs(batch) do
+    if not seen[stack.name] then
+      seen[stack.name] = true
+      lanes[#lanes + 1] = {name = stack.name, x = 0}
+    end
+  end
+  if #lanes > 1 then
+    lanes[1].x, lanes[2].x = -1.25, 1.25
+  end
+  return lanes
+end
+
+local function frame(fl, name, index, offset, scale, light)
+  local target = {type = "entity", entity = fl.entity, offset = offset or {0, 0}}
+  local obj = fl.visuals[name]
+  if not (obj and obj.valid) then
+    obj = rendering.draw_animation{
+      animation = "pacific-rim-" .. name, target = target, surface = fl.entity.surface,
+      render_layer = offset and "higher-object-above" or "higher-object-under",
+      animation_speed = 0, animation_frame = index, x_scale = scale, y_scale = scale,
+    }
+    fl.visuals[name] = obj
+  else
+    obj.animation_frame = index
+    if offset then
+      obj.target = target
+      obj.x_scale, obj.y_scale = scale, scale
+    end
+  end
+  if light then obj.tint = {r = light, g = light, b = light, a = light} end
+end
+
+local function clamp(t)
+  return math.max(0, math.min(1, t))
+end
+
+function hangar.update(fl)
+  if not fl.batch or not (fl.core and fl.core.valid) then
+    if fl.visuals then hangar.clear(fl) end
+    return
+  end
+  -- 配方完成后进度会回零，等待下一次整队部署检查时停在出口。
+  local complete = fl.finished or fl.core.products_finished ~= fl.previous_count
+  local p = complete and 1 or fl.core.crafting_progress
+  local phase = fl.finished and "blocked" or (p < OPEN_AT and "work" or "gate")
+  if fl.phase ~= phase or (fl.last_progress and p < fl.last_progress) then
+    hangar.clear(fl)
+    fl.phase, fl.visuals = phase, {}
+  elseif fl.last_progress == p then
+    return
+  end
+  fl.last_progress = p
+  if phase == "blocked" then
+    frame(fl, phase, 0)
+  elseif phase == "work" then
+    frame(fl, phase, math.floor(p / OPEN_AT * 4 * bay.work_frames) % bay.work_frames)
+  else
+    local q = (p - OPEN_AT) / (1 - OPEN_AT)
+    frame(fl, phase, math.min(bay.gate_frames - 1, math.floor(q * bay.gate_frames)))
+    for i, lane in ipairs(hangar.lanes(fl.batch)) do
+      local start = 0.17 + (i - 1) * 0.16
+      if q > start then
+        local t = clamp((q - start) / (1 - start))
+        local x = lane.x * clamp((q - start) / 0.38)
+        local y = 0.32 + 2.46 * t
+        local size = 0.72 + 0.28 * t
+        local model = lane.name:sub(#"pacific-rim-" + 1)
+        local light = clamp((q - start) / 0.075)
+        frame(fl, "exit-" .. model, math.floor(t * 2 * bay.walk_frames) % bay.walk_frames, {x, y}, size, light)
+      end
+    end
+  end
+end
+
+return hangar
