@@ -1,6 +1,7 @@
 -- 近处直接查询。远处按地表复用四叉树，索引构建和搜索都允许跨 tick 暂停。
 -- 队列、索引和游标均保存在 storage，读档和联机中途加入不会改变执行顺序。
 local targeting = {}
+local sectors = require("sectors")
 local RADIUS, SNAPSHOT_TICKS = 128, 600
 local MAX_ORDERS, WORK, LOCAL_LIMIT = 8, 384, 48
 
@@ -17,10 +18,29 @@ local function enqueue(q, job)
   q[q.last] = job
 end
 
-function targeting.request(key, squad)
+function targeting.request(key, squad, tick)
   if squad.searching then return end
-  enqueue(storage.search.near, {key = key})
+  local zone = squad.zone
+  if zone.quiet then
+    -- 一支队伍代表整个休眠战区复查。若该队在排队时消失，下一秒由其他队接替。
+    squad.sleeping = true
+    if tick < (zone.renew or 0) then return end
+    zone.renew = tick + 60
+  end
+  enqueue(storage.search.near, {key = key, revision = squad.zone.revision})
   squad.searching = true
+end
+
+-- 出仓前也走同一个限流队列，不凭过期目标出仓。完成批次不占名额。
+function targeting.ready(fl, tick, hostile)
+  local zone = fl.zone
+  if sectors.accept(zone, fl.entity.force, fl.contact, tick, hostile) then return true end
+  fl.contact = nil
+  if not fl.searching and tick >= (zone.quiet or 0) then
+    enqueue(storage.search.near, {front = fl.entity.unit_number, revision = zone.revision})
+    fl.searching = true
+  end
+  return false
 end
 
 local function quadrant(x, y, mx, my)
@@ -61,33 +81,60 @@ local function consider(job, entity, squad, tick, hostile)
   local dx, dy = job.pos.x - pos.x, job.pos.y - pos.y
   local d = dx * dx + dy * dy
   if job.dist and d >= job.dist then return end
-  local expiry = squad.blacklist[entity.unit_number]
-  if (not expiry or expiry <= tick) and hostile(squad.group.force, entity.force) then
+  if sectors.eligible(squad.zone, squad.group.force, entity, tick, hostile) then
     job.best, job.dist = entity, d
   end
 end
 
+-- 同一前线的防守小队共享一秒的来袭单位列表。已锁定的移动目标不再重复分派。
+function targeting.intercept(squad, tick, hostile)
+  local zone, group = squad.zone, squad.group
+  if zone.mode ~= 1 then return end
+  if tick >= (zone.watch_at or 0) then
+    local enemies = {}
+    for _, other in pairs(game.forces) do
+      if hostile(group.force, other) then enemies[#enemies + 1] = other end
+    end
+    zone.intruders = #enemies > 0 and group.surface.find_entities_filtered{
+      type = {"unit", "spider-unit"}, force = enemies, position = zone.center, radius = RADIUS, limit = LOCAL_LIMIT,
+    } or {}
+    zone.watch_at = tick + 60
+  end
+  if #zone.intruders == 0 then return end
+  local job = {pos = group.position}
+  for _, entity in ipairs(zone.intruders) do consider(job, entity, squad, tick, hostile) end
+  return job.best
+end
+
 local function nearby(job, squad, tick, hostile)
-  local group = squad.group
+  local group, zone = squad.group, squad.zone
   job.pos = group.position
+  if zone.alert and tick <= zone.alert_until then
+    consider(job, zone.alert, squad, tick, hostile)
+    if job.best then return true end
+  end
+  job.best = targeting.intercept(squad, tick, hostile)
+  if job.best then return true end
+  if sectors.radii[zone.mode] ~= 0 then return false end
   local candidates = group.surface.find_entities_filtered{
     type = "unit-spawner", position = job.pos, radius = RADIUS, limit = LOCAL_LIMIT,
   }
   for _, entity in ipairs(candidates) do consider(job, entity, squad, tick, hostile) end
-  -- 达到截断数量时仍走精确搜索，不能把列表里的第一个当作最近目标。
   return #candidates < LOCAL_LIMIT and job.dist and job.dist <= RADIUS * RADIUS
 end
 
 local function search(job, squad, tick, budget, hostile)
   if not job.map then
-    local surface, maps = squad.group.surface, storage.search.maps
-    local sid = surface.index
-    local map = maps[sid]
+    local surface, zone = squad.group.surface, squad.zone
+    local sid, r = surface.index, sectors.radii[zone.mode]
+    local map = zone.map
+    if r == 0 then map = storage.search.maps[sid] end
     if not map or tick >= map.expires then
+      local query = {type = "unit-spawner"}
+      if r > 0 then query.position, query.radius = zone.center, r end
       map = {root = {x = -1048576, y = -1048576, size = 2097152},
-        pending = surface.find_entities_filtered{type = "unit-spawner"}, cursor = 1,
-        expires = tick + SNAPSHOT_TICKS}
-      maps[sid] = map
+        pending = surface.find_entities_filtered(query), cursor = 1, expires = tick + SNAPSHOT_TICKS}
+      if r == 0 then storage.search.maps[sid] = map else zone.map = map end
     end
     job.map = map
     job.stack = {map.root}
@@ -141,13 +188,23 @@ local function search(job, squad, tick, budget, hostile)
 end
 
 local function finish(squad, target, tick, hostile, order)
-  squad.searching = nil
-  if target and target.valid and hostile(squad.group.force, target.force)
-    and (squad.blacklist[target.unit_number] or 0) <= tick then
-    order(squad, target, tick)
+  local zone = squad.zone
+  local ok = sectors.accept(zone, squad.group.force, target, tick, hostile)
+  if ok then
+    zone.quiet = nil
+  elseif not target then
+    -- 同一战区首队已经确认无目标，其余小队共享结论。正在执行的命令不受影响。
+    zone.quiet = tick + 300
+  end
+  if squad.front then
+    squad.front.searching, squad.front.contact = nil, ok and target or nil
   else
-    -- 搜索期间目标已被别队消灭时尽快重查。空地图按正常周期重试。
-    squad.retry_at = tick + (target and 15 or 300)
+    squad.searching, squad.sleeping = nil, not ok
+    if ok then
+      order(squad, target, tick)
+    else
+      squad.retry_at = target and tick + 15 or tick
+    end
   end
 end
 
@@ -157,9 +214,16 @@ local function process(q, local_search, tick, hostile, order)
     if q.first > q.last or budget <= 0 then break end
     local job = q[q.first]
     local squad = storage.squads[job.key]
+    if job.front then
+      local fl = storage.frontlines[job.front]
+      if fl then squad = {front = fl, group = fl.entity, zone = fl.zone, searching = fl.searching} end
+    end
     local group = squad and squad.group
-    if group and group.valid and squad.searching then
-      if local_search then
+    if group and group.valid and squad.searching and job.revision == squad.zone.revision then
+      if tick < (squad.zone.quiet or 0) then
+        if squad.front then squad.front.searching = nil
+        else squad.searching, squad.sleeping = nil, true end
+      elseif local_search then
         if nearby(job, squad, tick, hostile) then
           finish(squad, job.best, tick, hostile, order)
         else
@@ -171,8 +235,9 @@ local function process(q, local_search, tick, hostile, order)
         if not done then return end
         finish(squad, job.best, tick, hostile, order)
       end
-    elseif squad then
-      squad.searching = nil
+    elseif squad and job.revision == squad.zone.revision then
+      local owner = squad.front or squad
+      owner.searching = nil
     end
     q[q.first], q.first = nil, q.first + 1
   end

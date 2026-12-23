@@ -90,3 +90,25 @@ for branch_index, branch in ipairs(upgrades.branches) do
     }})
   end
 end
+
+-- 每级只扩充出击名额，武器、装甲和编制仍沿用独立配置。
+local capacity = require("capacity")
+local costs = {100, 200, 400, 800, 1200}
+for rank = 1, #capacity.levels - 1 do
+  local packs = {{"automation-science-pack", 1}, {"logistic-science-pack", 1},
+    {"military-science-pack", 1}, {"chemical-science-pack", 1}}
+  if rank >= 3 then packs[#packs + 1] = {"space-science-pack", 1} end
+  local description = {"pacific-rim.command-effect", capacity.levels[rank + 1]}
+  data:extend({{
+    type = "technology", name = "pacific-rim-command-" .. rank,
+    prerequisites = {rank == 1 and "pacific-rim" or "pacific-rim-command-" .. (rank - 1)},
+    icons = {
+      {icon = "__pacific-rim__/graphics/icons/tech.png", icon_size = 256},
+      {icon = "__pacific-rim__/graphics/icons/frontline.png", icon_size = 64, scale = 1, shift = {32, 32}},
+    },
+    localised_name = {"pacific-rim.command-name", rank},
+    localised_description = description,
+    effects = {{type = "nothing", effect_description = description}},
+    unit = {count = costs[rank], time = 30, ingredients = packs},
+  }})
+end

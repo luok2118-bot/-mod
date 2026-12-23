@@ -28,6 +28,9 @@ function data:extend(list)
     self.raw[kind][name] = prototype
   end
 end
+require("settings")
+local cap_setting = assert(data.raw["int-setting"]["pacific-rim-capacity"])
+assert(cap_setting.setting_type == "runtime-global" and cap_setting.default_value == -1 and cap_setting.minimum_value == -1)
 require("data")
 require("data-final-fixes")
 local prefix = "pacific-rim-"
@@ -145,7 +148,7 @@ script = {
   on_configuration_changed = function(fn) events.change = fn end,
   on_event = function(key, fn) events[key] = fn end,
 }
-commands = {add_command = function() end}
+commands = {add_command = function(name) assert(name == "pacific-rim-status") end}
 rendering = {draw_animation = function(t)
   assert(data.raw.animation[t.animation])
   t.valid = true
@@ -204,12 +207,14 @@ local function nest(id, x, owner)
   return {valid = true, unit_number = id, position = {x = x, y = 0}, force = owner, health = 100}
 end
 local near, far = nest(10, 75, enemy), nest(11, 600, enemy)
+near.type, far.type = "unit-spawner", "unit-spawner"
 local scans = 0
 surface.find_entities_filtered = function(filter)
   if filter.name then return {front} end
+  if type(filter.type) == "table" then return {} end
   assert(filter.type == "unit-spawner")
   local list = {nest(2, 1, friendly), nest(3, 2, truce), near}
-  if not filter.radius then
+  if not filter.radius or filter.radius >= 600 then
     scans = scans + 1
     table.insert(list, far)
   end
@@ -249,7 +254,7 @@ surface.create_entity = function(t)
   return t
 end
 player.position, player.surface = {x = 0, y = 0}, surface
-game = {surfaces = {surface}, connected_players = {player}, tick = 0, get_player = function() return player end}
+game = {surfaces = {surface}, forces = {force, enemy, truce, friendly}, connected_players = {player}, tick = 0, get_player = function() return player end}
 require("control")
 local function tick(n)
   game.tick = n
@@ -261,6 +266,9 @@ fl.caps = {gpt = 0, claude = 0, deepseek = 0}
 tick(15)
 assert(fl.state == "disabled" and reads == 0)
 fl.caps = {gpt = 50, claude = 50, deepseek = 50}
+tick(30)
+assert(fl.state == "too-large" and reads == 0)
+settings = {global = {["pacific-rim-capacity"] = {value = 150}}}
 events.on_gui_opened{entity = front, player_index = 1}
 tick(30)
 assert(fl.core.disabled_by_script and not fl.batch and inventory[1].count == 49)
@@ -286,14 +294,30 @@ fl.core.crafting_progress = 0.99
 tick(102)
 assert(#cues == 2 and cues[2] == prefix .. "frontline-lock")
 fl.core.products_finished = 1
+settings.global["pacific-rim-capacity"].value = -1
 tick(105)
 assert(fl.finished and fl.core.disabled_by_script and units == 0 and not next(storage.robots))
-assert(uid == 100 and fl.retry_at == 225, "空间不足时不应创建临时机甲")
+local manpower = require("capacity")
+assert(fl.state == "capacity" and manpower.limit(force) == 30 and units == 0)
+for i, limit in ipairs({60,120,240,480,600}) do
+  local name = prefix .. "command-" .. i
+  assert(data.raw.technology[name].prerequisites[1] == (i==1 and "pacific-rim" or prefix.."command-"..(i-1)))
+  force.technologies[name] = {researched = true}
+  assert(manpower.limit(force) == limit)
+end
+settings = {global = {["pacific-rim-capacity"] = {value = 0}}}
+assert(manpower.fits(force, 999999))
+settings.global["pacific-rim-capacity"].value = -1
+tick(120)
+assert(fl.state == "standby" and fl.contact == near)
+tick(135)
+assert(uid == 100 and fl.retry_at == 255, "空间不足时不应创建临时机甲")
 capacity = 150
 research(force, 3, 2)
 tick(210)
 assert(units == 0 and fl.report.total.deployed == 0)
-tick(225)
+tick(255)
+assert(manpower.used(force) == 150)
 assert(units == 150 and not fl.batch and scans == 0)
 assert(#cues == 2, "等待空间或重试时重复播放了舱门音效")
 local rare = 0
@@ -316,12 +340,12 @@ events.on_gui_click{player_index = 1, element = widgets["pr-gpt-minus"], control
 assert(fl.caps.gpt == 0 and not widgets["pr-gpt-minus"].enabled)
 local key, squad = next(storage.squads)
 assert(squad.group.command.target == near)
-assert(charts > 0 and charts < 50)
+assert(charts == 1)
 local function run(first, last)
   for n = first, last do tick(n) end
 end
-run(226, 284)
-assert(charts == 4)
+run(256, 284)
+assert(charts == 1)
 print("通过：缺料、断电、升级保留批次、部署回滚、150 台混合品质重试和分批探图")
 
 local writes = 0
@@ -352,14 +376,14 @@ tick(375)
 assert(not scout.damage_fx and scout.lights.pool.color.b > 0.25)
 local previous = scout.entity.position
 scout.entity.position = {x = -64, y = 32}
-scout.next_vision = 390
 tick(390)
-assert(charts == 5 and scout.lights.beam.intensity == 0.78)
+assert(charts == 1 and scout.lights.beam.intensity == 0.78, "离队单兵不独立探图")
+squad.group.position = {x = -64, y = 32}
 scout.entity.position = previous
 surface.darkness = 0
 tick(405)
-assert(not scout.lights)
-print("通过：150 台集中出仓四轮探图 4 次，跨区块移动、夜间四轮灯光写入 600 次及受损修复")
+assert(not scout.lights and charts == 2)
+print("通过：150 台集中出仓共享一次探图，跨区块移动、夜间四轮灯光写入 600 次及受损修复")
 
 -- 验证战报静止期间不重写，事件和视图切换仍立即生效。
 local view = storage.views[1]
@@ -381,15 +405,19 @@ assert(view.ratio.caption ~= old_ratio and view.scores.total.kills.caption == "1
 events.on_gui_click{player_index = 1, element = view.scope}
 assert(view.book == fl.report and view.scores.total.kills.caption == "1")
 
-tick(3825)
-assert(squad.target == far and scans == 1)
+events.on_gui_click{player_index = 1, element = view.zone}
+assert(fl.zone.mode == 4 and view.zone.caption[2] == 1024)
+tick(465)
+assert(squad.target == near)
+tick(4065)
+assert(squad.target == far and scans == 2)
 far.valid = false
-tick(3840)
+tick(4080)
 assert(not squad.target and squad.group.command.type == defines.command.stop)
-tick(5640)
+tick(5865)
 assert(squad.target == near)
 squad.group.valid = false
-tick(5655)
+tick(5880)
 assert(squad.group.valid and squad.group.command.target == near)
 local orphan = next(squad.members)
 if orphan == key then orphan = next(squad.members, orphan) end
@@ -399,7 +427,7 @@ events.change()
 events.change()
 assert(storage.squads[orphan].members[orphan] and units == 150)
 assert(storage.squads[key] == squad and squad.members[key])
-run(5656, 5670)
+run(5881, 5895)
 assert(storage.squads[orphan].target == near)
 print("通过：友军过滤、近距索敌、远距回退、超时换巢、等待重试和小队恢复")
 
@@ -419,7 +447,7 @@ local total = storage.reports[force.index].total
 assert(total.kills == 2 and total.nests == 1 and total.deployed == 150)
 events.on_entity_died{entity = agent}
 agent.valid = false
-run(5671, 5685)
+run(5896, 5910)
 assert(total.lost == 1 and total.alive == 149 and fl.report.total.lost == 1)
 assert(fl.report.total.kills == 2 and fl.report.total.nests == 1)
 print("通过：前线和阵营战报、快捷调整、部署回滚不计数、友军排除、拆除后战绩和阵亡去重")
@@ -427,9 +455,11 @@ print("通过：前线和阵营战报、快捷调整、部署回滚不计数、�
 local dest = {index = 2}
 events.on_forces_merging{source = force, destination = dest}
 assert(not storage.reports[1] and storage.reports[2].total.alive == 149)
+assert(manpower.used(dest) == 149 and manpower.used(force) == 0)
 local survivor = storage.robots[orphan]
 assert(survivor.report_force == 2)
 events.on_entity_died{entity = survivor.entity}
+assert(manpower.used(dest) == 148)
 assert(storage.reports[2].total.lost == 2 and fl.report.total.alive == 148)
 print("通过：暂停前线跳过库存检查、多人共用查询、独立切换视图和阵营合并后继续记分")
 
@@ -447,10 +477,12 @@ surface.create_entity = function(t)
   if tries == 3 then return nil end
   return create(t)
 end
-tick(5700)
+tick(6000)
+tick(6015)
+assert(manpower.used(force) == 0)
 assert(tries == 3 and units == 0 and not next(storage.robots) and not next(storage.reports))
 for i = 0, 14 do assert(not next(storage.rotation.robots[i])) end
-assert(dock.batch and dock.retry_at == 5820 and dock.state == "blocked")
+assert(dock.batch and dock.retry_at == 6135 and dock.state == "blocked")
 capacity = 0
 for _, delay in ipairs({240, 480, 600, 600}) do
   local retry = dock.retry_at
@@ -512,3 +544,124 @@ for phase = 0, 4 do
   end
 end
 print("通过：预检重试保留三条坡道对位，单个出口受阻时 150 台机甲互不重叠")
+
+-- 两个机库争用最后一批名额。所有材料已经扣除，不能拆队、超编或重复记账。
+storage, units, capacity = {}, 0, 150
+settings.global["pacific-rim-capacity"].value = 10
+surface.create_entity = create
+surface.can_place_entity = function() return true end
+near.valid, far.valid = true, true
+local mobile, radius_checks, whole_checks = nil, 0, 0
+surface.find_entities_filtered = function(spec)
+  if spec.name then return {front} end
+  if type(spec.type) == "table" then return mobile and {mobile} or {} end
+  if spec.radius then radius_checks = radius_checks + 1 else whole_checks = whole_checks + 1 end
+  local result = {}
+  for _, base in ipairs({near, far}) do
+    if base.valid and (not spec.radius or math.abs(base.position.x - spec.position.x) <= spec.radius) then
+      result[#result + 1] = base
+    end
+  end
+  return result
+end
+events.init()
+local copy = {}
+for k, v in pairs(front) do copy[k] = v end
+copy.unit_number = 2
+events.on_built_entity{entity = copy}
+for _, f in pairs(storage.frontlines) do
+  f.core = {valid = true, energy = 1, products_finished = 1, crafting_progress = 0}
+  f.batch = {{name = prefix .. "gpt", count = 10, quality = "rare"}}
+  f.finished = true
+end
+run(9600, 9631)
+assert(units == 10 and manpower.used(force) == 10 and whole_checks == 0)
+local a, b = storage.frontlines[1], storage.frontlines[2]
+if a.batch then a,b = b,a end
+assert(b.state == "capacity" and b.finished and b.batch[1].quality == "rare")
+local before = storage.reports[1].total.deployed
+for _, member in pairs(storage.robots) do
+  events.on_entity_died{entity = member.entity}
+  member.entity.destroy()
+end
+assert(manpower.used(force) == 0 and not next(storage.squads))
+run(9632, 9660)
+assert(not b.batch and manpower.used(force) == 10 and storage.reports[1].total.deployed == before + 10)
+settings.global["pacific-rim-capacity"].value = 1
+events.change()
+assert(manpower.used(force) == 10 and units == 10 and storage.reports[1].total.deployed == 20)
+print("通过：双前线同帧完工不超编，阵亡释放名额，等待批次自动出仓，降低上限不删除现役机甲")
+
+local sid, team = next(storage.squads)
+near.valid = false
+run(9661, 9690)
+assert(team.sleeping and not team.target and whole_checks == 0)
+local previous_charts, previous_queries = charts, radius_checks
+run(9691, 9900)
+assert(team.sleeping and charts == previous_charts and previous_queries == radius_checks)
+local attacker = nest(9901, 90, enemy)
+attacker.type = "unit"
+events.on_entity_damaged{entity = storage.robots[sid].entity, cause = attacker, tick = game.tick}
+run(9901, 9915)
+assert(team.target == attacker and not team.sleeping)
+attacker.valid = false
+run(9916, 9930)
+assert(team.sleeping and not team.target)
+near.valid, near.surface = true, surface
+events.on_biter_base_built{entity = near}
+run(9931, 9945)
+assert(team.target == near and not team.sleeping)
+print("通过：无目标自动休眠并停止探图，遇袭反击，新虫巢自动唤醒，无需手动命令")
+
+events.on_gui_opened{player_index = 1, entity = b.entity}
+local v = storage.views[1]
+local function cycle(back)
+  events.on_gui_click{player_index = 1, element = v.zone, shift = back}
+end
+assert(v.zone.caption[2] == 512 and v.strength.caption[2] == 10 and v.strength.caption[3] == 1)
+cycle(true)
+cycle(true)
+mobile = nest(9902, 60, enemy)
+mobile.type = "unit"
+run(9946, 9960)
+assert(team.zone.mode == 1 and team.target == mobile)
+mobile.position.x = 180
+team.group.position = {x = 155, y = 0}
+run(9961, 9975)
+assert(team.target == near, "防区必须以前线为中心，不能跟随小队漂移")
+near.valid = false
+run(9976, 9990)
+assert(team.sleeping and not team.target and whole_checks == 0)
+cycle(true)
+run(9991, 10005)
+assert(team.zone.mode == 5 and team.target == far and whole_checks == 1)
+cycle(false)
+run(10006, 10020)
+assert(team.zone.mode == 1 and not team.target and team.sleeping)
+print("通过：战区由前线统一配置，防御优先拦截，清剿限制范围，全图进攻显式启用，缩区后撤销越界目标")
+
+-- 休眠期间新敌人进入防区，守军自动中断拆巢任务并在拦截后恢复。
+near.valid, mobile.valid, mobile.position.x = true, false, 65
+events.on_biter_base_built{entity = near}
+run(10021, 10050)
+assert(team.target == near)
+mobile.valid = true
+run(10051, 10155)
+assert(team.target == mobile and not storage.commitments[1][near.unit_number])
+mobile.valid = false
+run(10156, 10185)
+assert(team.target == near)
+print("通过：防御小队能自主转向新来袭单位，威胁消失后继续清巢")
+
+-- 空区内即使生产完成也不创建实体。新巢触发无需再次操作前线。
+settings.global["pacific-rim-capacity"].value = 30
+near.valid = false
+a.finished = true
+a.batch = {{name = prefix .. "deepseek", count = 10, quality = "rare"}}
+run(10186, 10500)
+assert(a.batch and a.state == "standby" and units == 10)
+near.valid = true
+events.on_biter_base_built{entity = near}
+run(10501, 10560)
+assert(not a.batch and units == 20 and manpower.used(force) == 20)
+print("通过：战区清空时保留整批，发现新巢后自动出仓")

@@ -1,6 +1,8 @@
 local upgrades = require("upgrades")
 -- 面板附着在原版容器右侧。每位玩家保留独立的视图和控件引用。
 local records = require("records")
+local capacity = require("capacity")
+local sectors = require("sectors")
 local panel = {}
 local models = {"gpt", "claude", "deepseek"}
 local gold, green, red, muted = {1, 0.78, 0.35}, {0.53, 0.95, 0.65}, {1, 0.49, 0.36}, {0.76, 0.80, 0.85}
@@ -74,6 +76,11 @@ function panel.build(player, key)
   view.progress = status.add{type = "progressbar", name = "pr-progress", value = 0}
   view.progress.style.width = 306
   view.percent = label(header, "", 48, muted)
+  local policy = row(root)
+  view.strength = label(policy, "", 195, gold, "pr-strength")
+  view.strength.tooltip = tr("capacity-hint")
+  view.zone = button(policy, "", "pr-zone", key, "zone", 210)
+  view.zone.tooltip = tr("zone-hint")
   local orders = section(root)
   local titles = row(orders)
   label(titles, tr("model"), 138, muted)
@@ -112,7 +119,25 @@ function panel.build(player, key)
 end
 
 function panel.refresh(view, fl, counts)
+  local force = fl.entity.force
+  local used, limit = capacity.used(force), capacity.limit(force)
+  if view.used ~= used or view.limit ~= limit then
+    view.strength.caption = tr("strength", used, limit == 0 and "∞" or limit)
+    view.strength.style.font_color = limit ~= 0 and used >= limit and red or gold
+    view.used, view.limit = used, limit
+  end
+  local mode = fl.zone.mode
+  if view.mode ~= mode then
+    local r = sectors.radii[mode]
+    view.zone.caption = r == 0 and tr("global-mode") or mode == 1 and tr("guard", r) or tr("sweep", r)
+    view.mode = mode
+  end
   local state = fl.state
+  if state == "capacity" and fl.batch and limit > 0 then
+    local count = 0
+    for _, stack in ipairs(fl.batch) do count = count + stack.count end
+    if count > limit then state = "oversize" end
+  end
   local core = fl.core and fl.core.valid and fl.core
   if fl.batch and not fl.finished and not (core and core.energy > 0) then state = "unpowered" end
   if state ~= view.state then
