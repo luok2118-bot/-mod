@@ -57,11 +57,51 @@ for model, amounts in pairs(costs) do
   if model ~= "gpt" then assert(unit.ai_settings.strafe_settings.face_target) end
   assert(#unit.running_sound_animation_positions == 2)
   for _, layer in ipairs(unit.run_animation.layers) do
-    assert(layer.frame_count == 24 and layer.scale == 0.75 and layer.direction_count == 8)
+    assert(layer.frame_count == 48 and layer.direction_count == 64)
+    assert(layer.scale == ((layer.draw_as_shadow or layer.draw_as_light) and 1.5 or 0.75))
     assert(layer.frame_count * unit.distance_per_frame == 1.5)
   end
 end
 print("通过：双倍生命与材料，双脚落地间隔、步幅、射击姿态及通行能力")
+do
+  local sizes, count = {}, 0
+  local attacks = {gpt = 32, claude = 12, deepseek = 64}
+  for _, model in ipairs(models) do
+    local unit = data.raw.unit[prefix .. model .. "-mech"]
+    local walk = unit.run_animation.layers
+    for action, layers in ipairs({walk, unit.attack_parameters.animation.layers}) do
+      local frames = action == 1 and 48 or attacks[model]
+      assert(#layers == 3 and layers[1].draw_as_shadow and layers[3].draw_as_light)
+      for _, layer in ipairs(layers) do
+        assert(layer.direction_count == 64 and layer.apply_projection == false)
+        assert(layer.frame_count == frames and layer.lines_per_file * layer.line_length == frames * 8)
+        assert(#layer.filenames == 8)
+        for _, name in ipairs(layer.filenames) do
+          assert(not sizes[name], name)
+          local file = assert(io.open(name:gsub("__pacific%-rim__/", root), "rb"))
+          local header = file:read(24)
+          file:close()
+          assert(header:sub(1, 8) == "\137PNG\r\n\26\n" and header:sub(13, 16) == "IHDR", name)
+          local w, h = string.unpack(">I4I4", header, 17)
+          assert(w == layer.width * layer.line_length and h == layer.height * layer.lines_per_file, name)
+          assert(w <= 8192 and h <= 8192, name)
+          sizes[name], count = h, count + 1
+        end
+      end
+    end
+    for lane, direction in pairs({[""] = 32, ["-left"] = 41, ["-right"] = 23}) do
+      local name = prefix .. "exit-" .. model .. lane
+      local layers = data.raw.animation[name].layers
+      for i, layer in ipairs({layers[1], layers[2], data.raw.animation[name .. "-light"]}) do
+        local height = layer.height * layer.frame_count / layer.line_length
+        assert(layer.filename == walk[i].filenames[1 + math.floor(direction / 8)])
+        assert(layer.y == direction % 8 * height and layer.y + height <= sizes[layer.filename], name)
+      end
+    end
+  end
+  assert(count == 144)
+  print("通过：144 张图集的尺寸、方向、帧数、投影和三条出仓路线取帧")
+end
 local unlocked = {}
 for _, name in ipairs({"pacific-rim", prefix .. "claude", prefix .. "deepseek"}) do
   local technology = data.raw.technology[name]
@@ -229,6 +269,7 @@ near.type, far.type = "unit-spawner", "unit-spawner"
 local scans = 0
 local paths = 0
 surface.request_path = function(request) paths = paths + 1 return paths end
+surface.entity_prototype_collides = function() return false end
 surface.find_entities_filtered = function(filter)
   if filter.name then return {front} end
   if type(filter.type) == "table" then return {} end
@@ -347,7 +388,7 @@ assert(fl.caps.gpt == 44)
 events.on_gui_click{player_index = 1, element = widgets["pr-gpt-minus"], control = true}
 assert(fl.caps.gpt == 0 and not widgets["pr-gpt-minus"].enabled)
 local key, squad = next(storage.squads)
-assert(squad.leader.commandable.command.destination == near.position)
+assert(storage.robots[squad.formation.guide].entity.commandable.command.destination == near.position)
 assert(charts == 1)
 local function run(first, last)
   for n = first, last do tick(n) end
@@ -425,7 +466,7 @@ tick(5865)
 assert(squad.target == near)
 squad.leader = nil
 tick(5880)
-assert(squad.leader.valid and squad.leader.commandable.command.destination == near.position)
+assert(squad.leader.valid and storage.robots[squad.formation.guide].entity.commandable.command.destination == near.position)
 local orphan = next(squad.members)
 if orphan == key then orphan = next(squad.members, orphan) end
 squad.members[orphan], squad.members[key] = nil, nil

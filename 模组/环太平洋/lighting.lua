@@ -139,7 +139,7 @@ local function overlay(fl, key, base, level)
   end
   if exit and (fresh or cache.progress ~= fl.last_progress) then
     obj.target = base.target
-    obj.x_scale, obj.y_scale = base.x_scale, base.y_scale
+    if obj.x_scale ~= base.x_scale then obj.x_scale, obj.y_scale = base.x_scale, base.y_scale end
   end
 end
 

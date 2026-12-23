@@ -3,33 +3,13 @@ local sounds = require("prototypes.sounds")
 local balance = require("prototypes.balance")
 local bay = require("bay")
 -- 三种机甲单位：使用原生寻路和武器，由小队统一调度。
-local function mech_animation(stem, size, frames, rate)
-  local base = {
-    filename = "__pacific-rim__/graphics/entity/" .. stem .. ".png",
-    priority = "high",
-    width = size,
-    height = size,
-    frame_count = frames,
-    line_length = frames, -- 从北开始顺时针，每行一个方向
-    direction_count = 8,
-    animation_speed = rate,
-    scale = bay.walk_scale,
-    shift = {0, bay.shift},
-  }
-  -- 同一组方向、步幅和攻击时序，避免独立播放时灯位滑动。
-  local light = table.deepcopy(base)
-  light.filename = "__pacific-rim__/graphics/entity/" .. stem .. "-light.png"
-  light.draw_as_light = true
-  return {layers = {base, light}}
-end
-
 local function gun_attack(gun, magazine)
   local attack = table.deepcopy(data.raw.gun[gun].attack_parameters)
   attack.ammo_type = table.deepcopy(data.raw.ammo[magazine].ammo_type)
   return attack
 end
 
-local function mech(model, attack_frames, attack, collision_half, weapon, chassis)
+local function mech(model, attack, collision_half, weapon, chassis)
   local name = upgrades.name(model, weapon, chassis)
   local stats = upgrades.stats(model, balance[model], weapon, chassis)
   local variant = weapon + chassis > 0
@@ -41,8 +21,8 @@ local function mech(model, attack_frames, attack, collision_half, weapon, chassi
   attack.min_attack_distance = stats.range
   attack.sound, attack.cyclic_sound = sounds.attack[model], nil
   -- 步态由移动距离推进，攻击按机甲武器的冷却时间播放一轮。
-  local run = mech_animation(model .. "-mech", bay.walk_size, bay.walk_frames, 1)
-  attack.animation = mech_animation(model .. "-attack", 192, attack_frames, attack_frames / attack.cooldown)
+  local run = {layers = {bay.layers(model, false, 1)}}
+  attack.animation = {layers = {bay.layers(model, true, bay.attack_frames[model] / attack.cooldown)}}
   return {
     type = "unit",
     name = name,
@@ -96,9 +76,9 @@ end
 for weapon = 0, #upgrades.branches[1] do
   for chassis = 0, #upgrades.branches[2] do
     data:extend({
-      mech("gpt", 12, table.deepcopy(data.raw.unit["medium-biter"].attack_parameters), 0.5, weapon, chassis),
-      mech("claude", 6, gun_attack("submachine-gun", "firearm-magazine"), 0.4, weapon, chassis),
-      mech("deepseek", 16, gun_attack("rocket-launcher", "rocket"), 0.4, weapon, chassis),
+      mech("gpt", table.deepcopy(data.raw.unit["medium-biter"].attack_parameters), 0.5, weapon, chassis),
+      mech("claude", gun_attack("submachine-gun", "firearm-magazine"), 0.4, weapon, chassis),
+      mech("deepseek", gun_attack("rocket-launcher", "rocket"), 0.4, weapon, chassis),
     })
   end
 end

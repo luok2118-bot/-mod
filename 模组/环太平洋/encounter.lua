@@ -97,19 +97,61 @@ local function describe(squad, e, tick)
     heavy = e.type == "spider-unit" or e.health >= 300}
 end
 
+-- 多台近战时留一台靠近火力线，直到后排受到威胁。遭遇多路突袭时分派不同拦截者。
+local function coordinate(squad, threats, tick)
+  local battle = squad.battle
+  local infantry, x, y, rear = {}, 0, 0, 0
+  for key in pairs(squad.members) do
+    local r = storage.robots[key]
+    if r and r.entity.valid then
+      if r.type == "gpt" then infantry[#infantry+1] = r
+      else
+        local p = r.entity.position
+        x, y, rear = x+p.x, y+p.y, rear+1
+      end
+    end
+  end
+  if #infantry >= 3 and rear > 0 then
+    local center, best = {x=x/rear,y=y/rear}, math.huge
+    if not (battle.guard and squad.members[battle.guard] and storage.robots[battle.guard]
+      and storage.robots[battle.guard].entity.valid) then
+      for _, r in ipairs(infantry) do
+        local d = dist(center,r.entity.position)
+        if d < best then battle.guard, best = r.entity.unit_number,d end
+      end
+    end
+    battle.rear = center
+  else
+    battle.guard, battle.rear = nil, nil
+  end
+  local focus, best = nil, -math.huge
+  for _, t in ipairs(threats) do
+    local priority = (t.hit and t.hit.rear and 75 or 0) + (t.rear <= 6 and 35 or 0)
+      + (t.ranged and 18 or 0) + (t.heavy and 12 or 0) - t.closest
+    if t.e == battle.focus and tick < battle.focus_until then priority = priority+20 end
+    if priority > best then focus,best = t,priority end
+  end
+  if focus then
+    if battle.focus ~= focus.e then battle.focus_until = tick+60 end
+    battle.focus,focus.primary = focus.e,true
+  end
+end
+
 local function score(robot, t, d)
   local model = robot.type
   local range = balance[model].range
   local weight = -d
   if d <= range then weight = weight + 40 end
   if model == "gpt" then
+    if t.covered then weight = weight - 57*t.covered end
     if t.rear <= 7 then weight = weight + 38 end
     if t.hit and t.hit.rear then weight = weight + 45 end
     if d <= range then weight = weight + 27 end
   elseif model == "claude" then
+    if t.primary then weight = weight + 7 end
     if t.closest <= 7 then weight = weight + 23 end
     if t.hit then weight = weight + 16 end
-    if t.e.health <= 45 then weight = weight + 8 end
+    if t.e.health <= 45 then weight = weight + 14 end
   else
     if t.heavy then weight = weight + 45 end
     if t.ranged then weight = weight + 36 end
@@ -139,9 +181,23 @@ local function fight(robot, squad, threats, tick)
     if d <= LEASH and (dist(squad.battle.origin, pos) <= LEASH or d <= range) then
       -- 有能打到的目标时保持火线，不为另一侧的高价值目标放弃射界。
       local value = score(robot, t, d)
+      if t.hit and t.hit.rear and squad.battle.guard == robot.entity.unit_number then
+        value = value + 130
+      end
       if model ~= "gpt" and d > range then value = value - 150 end
       if value > points then best, points, chosen = t.e, value, t end
     end
+  end
+  if chosen and model == "gpt" then
+    local battle = squad.battle
+    if battle.guard == robot.entity.unit_number and chosen.rear > 11 and not chosen.hit
+      and dist(pos,chosen.pos) > 5 then
+      if dist(pos,battle.rear) <= 7 or not mobility.follow(robot,best,battle.rear,tick,.85) then
+        mobility.stop(robot)
+      end
+      return
+    end
+    chosen.covered = (chosen.covered or 0) + 1
   end
   if best then
     if chosen and model == "deepseek" and dist(pos, chosen.pos) <= range then
@@ -184,7 +240,7 @@ function encounter.update(squad, tick, hostile, immediate)
   if nearest then
     if not battle then
       battle = {origin = nearest.origin}
-      squad.battle = battle
+      squad.battle, squad.formation = battle, nil
     end
     -- 同一轮首次发现的两群敌人可能分处队伍两端，追击边界同样适用于首轮。
     for i = #threats, 1, -1 do
@@ -200,6 +256,7 @@ function encounter.update(squad, tick, hostile, immediate)
     squad.last_dist, squad.progress_tick = nil, tick
     return false
   end
+  coordinate(squad, threats, tick)
   for key in pairs(squad.members) do
     local robot = storage.robots[key]
     if robot and robot.entity.valid then fight(robot, squad, threats, tick) end

@@ -75,12 +75,12 @@ data:extend({
   },
 })
 for _, model in ipairs({"gpt", "claude", "deepseek"}) do
-  data:extend({{
-    type = "animation", name = "pacific-rim-exit-" .. model,
-    filename = graphics .. model .. "-mech.png", y = 4 * bay.walk_size,
-    width = bay.walk_size, height = bay.walk_size, scale = bay.walk_scale,
-    frame_count = bay.walk_frames, line_length = bay.walk_frames,
-  }})
+  for _, lane in ipairs({{"", 32}, {"-left", 41}, {"-right", 23}}) do
+    local shadow, body, light = bay.layers(model, false, 1, lane[2])
+    local name = "pacific-rim-exit-" .. model .. lane[1]
+    light.name, light.type = name .. "-light", "animation"
+    data:extend({{type = "animation", name = name, layers = {shadow, body}}, light})
+  end
 end
 
 -- 从同一原型复制帧布局、偏移和缩放。发光层的亮度和帧号由运行时设置。
@@ -93,9 +93,6 @@ end
 
 for _, phase in ipairs({"work", "gate", "blocked"}) do
   light_animation(phase, "frontline-" .. phase)
-end
-for _, model in ipairs({"gpt", "claude", "deepseek"}) do
-  light_animation("exit-" .. model, model .. "-mech")
 end
 for _, stem in ipairs({"frontline-coils", "frontline-signal", "beam", "pool"}) do
   local building = stem == "frontline-coils" or stem == "frontline-signal"

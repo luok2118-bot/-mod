@@ -32,6 +32,7 @@ local nests, enemy = {}, {}
 local surface = {valid = true, index = 1, darkness = 0}
 local paths = 0
 surface.request_path = function(request) paths = paths + 1 return paths end
+surface.entity_prototype_collides = function() return false end
 surface.find_entities_filtered = function(filter)
   if filter.name or filter.radius then return {} end
   scans = scans + 1

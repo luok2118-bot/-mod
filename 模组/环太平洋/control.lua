@@ -31,6 +31,7 @@ local ATTACK_STUCK_TIMEOUT = 3600
 local BLACKLIST_TICKS = 1800
 local VISION_RADIUS = 24
 
+local formation = require("formation")
 local mobility = require("mobility")
 local encounter = require("encounter")
 
@@ -183,31 +184,12 @@ local function select_leader(squad)
 end
 
 local function halt(squad)
+  squad.formation = nil
   encounter.reset(squad)
   for key in pairs(squad.members) do
     local robot = storage.robots[key]
     if robot and robot.entity.valid then mobility.stop(robot) end
   end
-end
-
-local function march(squad, tick)
-  local target = squad.target
-  local center = distance(squad.leader.position, target.position)
-  local near = false
-  for key in pairs(squad.members) do
-    local robot = storage.robots[key]
-    if robot and robot.entity.valid then
-      -- 前排留出护卫距离，领先过多时缓行，落后者继续赶路，禁止回头找队友。
-      local d = distance(robot.entity.position, target.position)
-      local lead = center - d - (robot.type == "gpt" and 5 or 1)
-      local pace = math.max(0.5, math.min(1, 1 - lead * 0.08))
-      if mobility.pursue(robot, target, tick, pace) and robot.entity == squad.leader then
-        squad.progress_tick = tick
-      end
-      if robot.braced or d <= 32 then near = true end
-    end
-  end
-  return near
 end
 
 local function order_attack(squad, target, tick)
@@ -217,7 +199,7 @@ local function order_attack(squad, target, tick)
   squad.last_dist = distance(squad.leader.position, target.position)
   squad.last_health = target.health
   squad.progress_tick = tick
-  march(squad, tick)
+  formation.march(squad, tick)
 end
 
 local function form_squad(members, zone, target, tick)
@@ -289,7 +271,7 @@ local function update_squad(key, squad, tick)
   end
   if squad.target then
     local remaining = distance(leader.position, target.position)
-    local near = march(squad, tick)
+    local near = formation.march(squad, tick)
     if not near and zone.mode == 1 and target.type == "unit-spawner" and tick >= (squad.intercept_at or 0) then
       squad.intercept_at = tick + 60
       local urgent = targeting.intercept(squad, tick, is_hostile)
@@ -570,6 +552,7 @@ script.on_configuration_changed(function()
   end
   for key, squad in pairs(storage.squads) do
     cadence.track("squads", key, squad)
+    squad.formation = nil
     encounter.reset(squad)
     squad.group, squad.leader = nil, nil
     squad.searching, squad.next_audit = nil, nil
@@ -837,9 +820,9 @@ script.on_event(defines.events.on_tick, function(event)
         remove_frontline(key)
       end
     end
-  elseif tick % 3 == 0 then
+  else
     for _, fl in pairs(storage.frontlines) do
-      if fl.batch and not fl.finished and fl.entity.valid then
+      if (tick % 3 == 0 or fl.phase == "gate") and fl.batch and not fl.finished and fl.entity.valid then
         hangar.update(fl)
         lighting.frontline(fl, tick)
       end

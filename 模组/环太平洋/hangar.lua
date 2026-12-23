@@ -41,10 +41,10 @@ local function frame(fl, name, index, offset, scale, light)
     if obj.animation_frame ~= index then obj.animation_frame = index end
     if offset then
       obj.target = target
-      obj.x_scale, obj.y_scale = scale, scale
+      if obj.x_scale ~= scale then obj.x_scale, obj.y_scale = scale, scale end
     end
   end
-  if light then obj.color = {r = light, g = light, b = light, a = light} end
+  if light and (not obj.color or obj.color.a ~= light) then obj.color = {r = light, g = light, b = light, a = light} end
 end
 
 local function clamp(t)
@@ -105,10 +105,15 @@ function hangar.update(fl)
         local travel = 3.1 + bay.shift - 0.32
         local y = 0.32 + travel * t
         local size = 0.57 + 0.43 * t
-        local distance = t * math.sqrt(lane.x * lane.x + travel * travel)
+        -- 从机库深处走出时逐渐放大，脚底的里程也要按当前缩放反推。
+        local forward = travel - 0.43 * bay.shift
+        local distance = math.sqrt(lane.x * lane.x + forward * forward) * math.log(size / 0.57) / 0.43
+        local path = lane.x < 0 and "-left" or lane.x > 0 and "-right" or ""
+        -- 保留逐 tick 的位移和帧号，缩放按约两像素的差异量化。
+        size = math.floor(size * 64 + 0.5) / 64
         local model = lane.name:sub(#"pacific-rim-" + 1)
         local light = clamp((q - start) / 0.075)
-        frame(fl, "exit-" .. model, math.floor(distance * bay.walk_frames / (2 * bay.step)) % bay.walk_frames, {x, y}, size, light)
+        frame(fl, "exit-" .. model .. path, math.floor(distance * bay.walk_frames / (2 * bay.step)) % bay.walk_frames, {x, y}, size, light)
       end
     end
   end

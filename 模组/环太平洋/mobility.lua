@@ -44,7 +44,12 @@ function mobility.remove(key, robot)
 end
 
 -- 行走帧由引擎按距离推进。限速曲线用同样的里程，受阻时不会原地计步。
-local drive = {0.38, 0.54, 0.74, 0.88, 0.96, 1, 1, 1, 0.97, 0.92, 0.82, 0.68}
+-- 接触点速度最低，两侧的导数都为零。避免上一帧还在推进，下一帧突然刹停。
+local function drive(phase)
+  local x = phase / bay.step
+  local u = math.min(1, x / 0.39, (1 - x) / 0.36)
+  return 0.39 + 0.61 * u*u * (3 - 2*u)
+end
 function mobility.step(tick)
   for key in pairs(storage.moving) do
     local robot = storage.robots[key]
@@ -54,7 +59,7 @@ function mobility.step(tick)
       local d = distance(pos, robot.last_pos)
       if d < 0.5 then robot.phase = (robot.phase + d) % bay.step end
       robot.last_pos = pos
-      local speed = robot.cruise * drive[1 + math.floor(robot.phase * #drive / bay.step)]
+      local speed = robot.cruise * drive(robot.phase)
       local aiming = nav.attack and nav.target.valid
         and distance(pos, nav.target.position) <= balance[robot.type].range + 0.5
       if aiming then robot.release_at = tick + (robot.type == "deepseek" and 36 or 15) end
@@ -131,13 +136,37 @@ function mobility.failed(event)
   if nav and not nav.request and not nav.retry then nav.failed = true end
 end
 
+-- 编队路点会移动，保留战略目标以便随时切入交战。路点小幅漂移不重发命令。
+function mobility.follow(robot, target, point, tick, pace)
+  local unit, nav = robot.entity, robot.nav
+  if tick < (robot.bypass_until or 0) then return false end
+  if not nav or nav.target ~= target or not nav.station then
+    cancel(robot)
+    nav = {target = target, station = true, last = unit.position, advanced = tick}
+    robot.nav, robot.last_pos = nav, unit.position
+    storage.moving[unit.unit_number] = true
+  end
+  local p = unit.position
+  nav.pace = pace
+  if distance(p,nav.last) > .4 then nav.last, nav.advanced = p, tick end
+  if nav.failed or tick-nav.advanced >= 150 then
+    robot.bypass_until = tick+180
+    return false
+  end
+  if not nav.goal or distance(nav.goal,point) >= 2.4 or
+    (distance(p,nav.goal) < 1.25 and distance(nav.goal,point) > .6) then
+    move(robot,nav,point,.5,tick)
+  end
+  return true
+end
+
 -- 同一目标只在进入火力范围、转过路口或受阻时才换指令。返回值表示已走到新的路点。
 function mobility.pursue(robot, target, tick, pace)
   local unit, nav = robot.entity, robot.nav
   local range = balance[robot.type].range
   local pos, goal = unit.position, target.position
   local d = distance(pos, goal)
-  if not nav or nav.target ~= target then
+  if not nav or nav.station or nav.target ~= target then
     cancel(robot)
     nav = {target = target, radius = math.max(3, range - 1), progress = tick}
     robot.nav, robot.last_pos = nav, pos

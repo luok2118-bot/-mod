@@ -25,6 +25,7 @@ local function bug(id, x, health, name, kind)
     position = pos(x), health = health or 15, valid = true, surface = surface}
 end
 local squad, nest, spare, swarm, requests, team, scans
+surface.entity_prototype_collides = function() return false end
 surface.find_entities_filtered = function(q)
   if q.name then return {} end
   if q.type == "unit-spawner" then return {nest, spare} end
@@ -67,7 +68,7 @@ local function setup()
   events.change()
   run(15)
   assert(squad.target == nest and squad.claim == 100 and not squad.group)
-  for _, robot in ipairs(team) do assert(robot.entity.order.destination == nest.position) end
+  assert(team[1].entity.order.destination == nest.position and squad.formation.guide == 1)
 end
 local function hit(id, e)
   events.on_entity_damaged{entity = team[id].entity, cause = e, tick = game.tick}
@@ -101,7 +102,7 @@ threat.valid, light.valid, big.valid = false, false, false
 run(150)
 assert(squad.battle and gun.order.type == defines.command.stop)
 run(45)
-assert(not squad.battle and gun.order.destination == nest.position and squad.claim == 100)
+assert(not squad.battle and team[1].entity.order.destination == nest.position and squad.claim == 100)
 print("通过：途中遭遇、近战保护后排、机枪清杂、火箭锁重甲、交火制动、持续交战 64 秒及脱战续行")
 
 setup()
