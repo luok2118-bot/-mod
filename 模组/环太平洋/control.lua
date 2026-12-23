@@ -1,6 +1,7 @@
 -- 环太平洋 Mod 运行时逻辑：机甲生产、前线集结、派发进攻、视野揭开与自定义 GUI。
 
 local hangar = require("hangar")
+local damage = require("damage")
 local FRONTLINE_NAME = "pacific-rim-frontline"
 
 local TYPE_ORDER = {"gpt", "claude", "deepseek"}
@@ -79,6 +80,7 @@ local function remove_frontline(key)
     return
   end
   hangar.clear(fl)
+  damage.clear(fl)
   if fl.core and fl.core.valid then
     local modules = fl.core.get_module_inventory()
     for _, stack in pairs(modules.get_contents()) do
@@ -354,6 +356,7 @@ local function deploy(fl, tick)
   local entity = fl.entity
   local function rollback()
     for key in pairs(members) do
+      damage.clear(storage.robots[key])
       storage.robots[key].entity.destroy()
       storage.robots[key] = nil
     end
@@ -434,8 +437,10 @@ local function process_robots(tick)
   for key, robot in pairs(storage.robots) do
     local entity = robot.entity
     if not (entity and entity.valid) then
+      damage.clear(robot)
       removed[#removed + 1] = key
     else
+      damage.update(robot, robot.type)
       -- 类似重炮/雷达：机甲移动时周期性揭开周围地图
       if tick >= robot.next_vision then
         local pos = entity.position
@@ -495,6 +500,7 @@ script.on_configuration_changed(function()
   for index in pairs(storage.open_guis) do close_frontline_gui(index) end
   for _, fl in pairs(storage.frontlines) do
     hangar.clear(fl)
+    damage.clear(fl)
     if fl.gathered then
       fl.gathered, fl.incoming, fl.priority = nil, nil, nil
       fl.state, fl.retry_at = "gathering", 0
@@ -511,6 +517,7 @@ script.on_configuration_changed(function()
   end
   storage.pending_launches, storage.plants, storage.crafting_events = nil, nil, nil
   for key, robot in pairs(storage.robots) do
+    damage.clear(robot)
     local entity = robot.entity
     if entity.valid and robot.state ~= "in_squad" then
       if robot.state == "attacking" or robot.idle_mode == "spawner" then
@@ -540,6 +547,8 @@ local function handle_built(event)
 end
 
 local function handle_removed(event)
+  local robot = storage.robots[event.entity.unit_number]
+  if robot then damage.clear(robot) end
   if event.entity.name == FRONTLINE_NAME then remove_frontline(event.entity.unit_number) end
 end
 
@@ -632,6 +641,7 @@ script.on_event(defines.events.on_tick, function(event)
     for key, fl in pairs(storage.frontlines) do
       if fl.entity.valid then
         advance_frontline(fl, tick)
+        damage.update(fl, "frontline")
         hangar.update(fl)
       else
         remove_frontline(key)
