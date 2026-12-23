@@ -164,13 +164,14 @@ local function widget(t)
   return t
 end
 local player = {index = 1, gui = {relative = widget({})}}
-local inventory = {}
+local inventory, reads = {}, 0
 for i, model in ipairs(models) do
   inventory[i] = {name = prefix .. model, count = 50, valid_for_read = true, quality = {name = "normal"}}
 end
 inventory[1].count = 49
 inventory[4] = {name = prefix .. "gpt", count = 0, valid_for_read = false, quality = {name = "rare"}}
 inventory.get_contents = function()
+  reads = reads + 1
   local contents = {}
   for _, slot in ipairs(inventory) do
     if slot.count > 0 then
@@ -245,6 +246,9 @@ local function tick(n)
 end
 events.init()
 local fl = storage.frontlines[1]
+fl.caps = {gpt = 0, claude = 0, deepseek = 0}
+tick(15)
+assert(fl.state == "disabled" and reads == 0)
 fl.caps = {gpt = 50, claude = 50, deepseek = 50}
 events.on_gui_opened{entity = front, player_index = 1}
 tick(30)
@@ -302,8 +306,65 @@ local key, squad = next(storage.squads)
 assert(squad.group.command.target == near)
 assert(charts > 0 and charts < 50)
 for n = 240, 270, 15 do tick(n) end
-assert(charts == 150)
+assert(charts == 4)
 print("通过：缺料、断电、升级保留批次、部署回滚、150 台混合品质重试和分批探图")
+
+local writes = 0
+local function light(t)
+  t.valid = true
+  t.destroy = function() t.valid = false end
+  local mobile = (t.target.entity or t.target) ~= front
+  return setmetatable({}, {__index = t, __newindex = function(_, k, v)
+    if mobile then writes = writes + 1 end
+    t[k] = v
+  end})
+end
+rendering.draw_light, rendering.draw_sprite = light, light
+surface.darkness = 0.85
+defines.group_state = {attacking_target = 2, attacking_distraction = 3}
+tick(285)
+writes = 0
+for n = 300, 345, 15 do tick(n) end
+assert(writes == 600, "夜间稳态只需更新脚下光晕的亮度")
+local scout = storage.robots[key]
+local beam = scout.lights.beam
+beam.destroy()
+scout.entity.health = 35
+tick(360)
+assert(scout.lights.beam.valid and scout.lights.pool.color.r == 1 and scout.damage_fx)
+scout.entity.health = 100
+tick(375)
+assert(not scout.damage_fx and scout.lights.pool.color.b > 0.25)
+local previous = scout.entity.position
+scout.entity.position = {x = -64, y = 32}
+scout.next_vision = 390
+tick(390)
+assert(charts == 5 and scout.lights.beam.intensity == 0.78)
+scout.entity.position = previous
+surface.darkness = 0
+tick(405)
+assert(not scout.lights)
+print("通过：150 台集中出仓四轮探图 4 次，跨区块移动、夜间四轮灯光写入 600 次及受损修复")
+
+-- 验证战报静止期间不重写，事件和视图切换仍立即生效。
+local view = storage.views[1]
+local old_ratio = view.ratio.caption
+local second = {index = 2, gui = {relative = widget({})}}
+require("panel").build(second, front.unit_number)
+local prior_reads = reads
+tick(420)
+assert(view.ratio.caption == old_ratio and reads == prior_reads + 2) -- 开工检查一次，两人共用一次面板查询。
+assert(storage.views[2].book == fl.report and view.book == storage.reports[1])
+events.on_player_removed{player_index = 2}
+assert(not storage.views[2] and storage.views[1] == view)
+local attacker = scout.entity
+local target = nest(29, 21, enemy)
+target.type = "unit"
+events.on_entity_died{entity = target, cause = attacker}
+tick(450)
+assert(view.ratio.caption ~= old_ratio and view.scores.total.kills.caption == "1")
+events.on_gui_click{player_index = 1, element = view.scope}
+assert(view.book == fl.report and view.scores.total.kills.caption == "1")
 
 tick(3825)
 assert(squad.target == far and scans == 1)
@@ -340,10 +401,19 @@ events.on_entity_died{entity = victim, cause = agent}
 victim.force = friendly
 events.on_entity_died{entity = victim, cause = agent}
 local total = storage.reports[force.index].total
-assert(total.kills == 1 and total.nests == 1 and total.deployed == 150)
+assert(total.kills == 2 and total.nests == 1 and total.deployed == 150)
 events.on_entity_died{entity = agent}
 agent.valid = false
 tick(5685)
 assert(total.lost == 1 and total.alive == 149 and fl.report.total.lost == 1)
-assert(fl.report.total.kills == 1 and fl.report.total.nests == 1)
+assert(fl.report.total.kills == 2 and fl.report.total.nests == 1)
 print("通过：前线和阵营战报、快捷调整、部署回滚不计数、友军排除、拆除后战绩和阵亡去重")
+
+local dest = {index = 2}
+events.on_forces_merging{source = force, destination = dest}
+assert(not storage.reports[1] and storage.reports[2].total.alive == 149)
+local survivor = storage.robots[orphan]
+assert(survivor.report_force == 2)
+events.on_entity_died{entity = survivor.entity}
+assert(storage.reports[2].total.lost == 2 and fl.report.total.alive == 148)
+print("通过：暂停前线跳过库存检查、多人共用查询、独立切换视图和阵营合并后继续记分")

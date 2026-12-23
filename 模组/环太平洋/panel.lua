@@ -115,29 +115,48 @@ function panel.refresh(view, fl, counts)
   local state = fl.state
   local core = fl.core and fl.core.valid and fl.core
   if fl.batch and not fl.finished and not (core and core.energy > 0) then state = "unpowered" end
-  local color = (state == "blocked" or state == "unpowered") and red or state == "deploying" and green or gold
+  if state ~= view.state then
+    local color = (state == "blocked" or state == "unpowered") and red or state == "deploying" and green or gold
+    view.status.caption, view.status.style.font_color = tr("state-" .. state), color
+    view.progress.style.color = color
+    view.state = state
+  end
   local progress = fl.finished and 1 or (core and core.crafting_progress or 0)
-  view.status.caption, view.status.style.font_color = tr("state-" .. state), color
-  view.progress.value, view.progress.style.color = progress, color
-  view.percent.caption = math.floor(progress * 100) .. "%"
+  if progress ~= view.last_progress then
+    view.progress.value, view.last_progress = progress, progress
+    view.percent.caption = math.floor(progress * 100) .. "%"
+  end
   local current, total = {}, 0
   for _, stack in ipairs(fl.batch or {}) do current[stack.name] = (current[stack.name] or 0) + stack.count end
   for _, kind in ipairs(models) do
     local r, item, need = view.units[kind], "pacific-rim-" .. kind, fl.caps[kind]
     total = total + need
-    local stock = counts[item] or 0
-    r.need.caption, r.stock.caption = tostring(need), tostring(stock)
-    r.minus.enabled, r.plus.enabled = need > 0, need < 50
-    r.short.caption = stock < need and tostring(need - stock) or "—"
-    r.short.style.font_color = stock < need and red or green
-    r.batch.caption = fl.batch and tostring(current[item] or 0) or "—"
+    local stock, batch = counts[item] or 0, fl.batch and (current[item] or 0) or false
+    if need ~= r.last_need or stock ~= r.last_stock then
+      r.need.caption, r.stock.caption = tostring(need), tostring(stock)
+      r.minus.enabled, r.plus.enabled = need > 0, need < 50
+      r.short.caption = stock < need and tostring(need - stock) or "—"
+      r.short.style.font_color = stock < need and red or green
+      r.last_need, r.last_stock = need, stock
+    end
+    if batch ~= r.last_batch then
+      r.batch.caption, r.last_batch = batch and tostring(batch) or "—", batch
+    end
   end
-  view.count.caption = tr("squad", total)
+  if total ~= view.total then view.count.caption, view.total = tr("squad", total), total end
   local weapon, chassis = upgrades.levels(fl.entity.force)
-  view.research.caption = tr("research", weapon, chassis)
+  if weapon ~= view.weapon or chassis ~= view.chassis then
+    view.research.caption = tr("research", weapon, chassis)
+    view.weapon, view.chassis = weapon, chassis
+  end
   local book = records.book(fl, view.global)
-  view.title.caption = tr(view.global and "force" or "local")
-  view.scope.caption = tr(view.global and "show-local" or "show-force")
+  -- 区分切换战报与当前战报内容变化，空闲时不触碰表格控件。
+  if view.book == book and view.revision == book.total.revision then return end
+  if view.book ~= book then
+    view.title.caption = tr(view.global and "force" or "local")
+    view.scope.caption = tr(view.global and "show-local" or "show-force")
+  end
+  view.book, view.revision = book, book.total.revision
   for kind, scores in pairs(view.scores) do
     for field, widget in pairs(scores) do
       local n = book[kind][field]

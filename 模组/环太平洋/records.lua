@@ -23,6 +23,7 @@ end
 local function add(book, model, key, amount)
   book[model][key] = book[model][key] + amount
   book.total[key] = book.total[key] + amount
+  book.total.revision = (book.total.revision or 0) + 1
 end
 
 local function change(robot, key, amount)
@@ -66,6 +67,7 @@ function records.merge(event)
   for kind, row in pairs(from) do
     for _, key in ipairs(fields) do into[kind][key] = into[kind][key] + row[key] end
   end
+  into.total.revision = (into.total.revision or 0) + 1
   storage.reports[src], storage.reports[dest] = nil, into
   for _, robot in pairs(storage.robots) do
     if robot.report_force == src then robot.report_force = dest end

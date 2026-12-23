@@ -23,17 +23,18 @@ function lighting.clear(state)
   if not state.lights then return end
   for key in pairs(state.lights) do remove(state.lights, key) end
   state.lights, state.light_position = nil, nil
+  state.light_power, state.light_output, state.light_hp = nil, nil, nil
 end
 
-local function night(state, tick)
+local function night(state, tick, ratio)
   local entity = state.entity
   local darkness = entity.surface.darkness
-  if darkness <= dusk or entity.health <= 0 then
+  if darkness <= dusk or (ratio or entity.health) <= 0 then
     lighting.clear(state)
     return
   end
   state.lights = state.lights or {}
-  local hp = math.min(1, entity.health / entity.max_health)
+  local hp = math.min(1, ratio or entity.health / entity.max_health)
   local phase = tick + entity.unit_number * 17
   local output = math.min(1, (darkness - dusk) / 0.5) * (0.28 + 0.72 * hp)
   -- 与火花、起火和危急三档对应。按编号错开掉电时刻，避免全队同时闪烁。
@@ -47,11 +48,12 @@ local function night(state, tick)
   return output, hp, phase
 end
 
-local function illuminate(state, key, color, intensity, scale, y)
+local function illuminate(state, key, color, intensity, scale, y, intensity_only)
   local entity, lights = state.entity, state.lights
   local obj = lights[key]
   if obj and obj.valid then
-    obj.color, obj.intensity, obj.scale = color, intensity, scale
+    if not intensity_only then obj.color, obj.scale = color, scale end
+    obj.intensity = intensity
     return
   end
   local beam = key == "beam"
@@ -83,8 +85,8 @@ local function panel(state, key, color, level)
   end
 end
 
-function lighting.robot(robot, tick)
-  local output, hp, phase = night(robot, tick)
+function lighting.robot(robot, tick, ratio)
+  local output, hp, phase = night(robot, tick, ratio)
   if not output then return end
   local unit, last = robot.entity, robot.light_position
   local pos = unit.position
@@ -96,13 +98,22 @@ function lighting.robot(robot, tick)
     (group.state == defines.group_state.attacking_target or group.state == defines.group_state.attacking_distraction)
   local color = optics[robot.type]
   local power = attacking and 1 or moving and 0.78 or 0.30
-  local reach = attacking and 1.48 or moving and 1.18 or 0.66
-  illuminate(robot, "beam", color, power * output, reach * (0.56 + 0.44 * hp))
+  -- 灯光跟随实体移动。只在亮度、姿态或血量变化时重写固定属性，失效的对象随时重建。
+  local changed = power ~= robot.light_power or output ~= robot.light_output or hp ~= robot.light_hp
+  local beam, pilot = robot.lights.beam, robot.lights.pilot
+  if changed or not (beam and beam.valid) then
+    local reach = attacking and 1.48 or moving and 1.18 or 0.66
+    illuminate(robot, "beam", color, power * output, reach * (0.56 + 0.44 * hp))
+  end
   local pulse = 0.5 + 0.5 * math.cos(phase * math.pi / 60)
   local alert = hp <= 0.40
-  panel(robot, "pilot", alert and red or color, output * (alert and (0.36 + 0.64 * pulse) or power))
+  if changed or alert or not (pilot and pilot.valid) then
+    panel(robot, "pilot", alert and red or color, output * (alert and (0.36 + 0.64 * pulse) or power))
+  end
   local fill = alert and (0.34 + 0.48 * pulse) or (0.20 + power * 0.32 + 0.09 * pulse)
-  illuminate(robot, "pool", alert and red or color, fill * output, 0.62, -0.32)
+  local same_color = robot.light_hp and (robot.light_hp <= 0.40) == alert
+  illuminate(robot, "pool", alert and red or color, fill * output, 0.62, -0.32, same_color)
+  if changed then robot.light_power, robot.light_output, robot.light_hp = power, output, hp end
 end
 
 -- 直接读取机库当前画面，暂停、加速和出仓缩放都不需要第二套计时器。

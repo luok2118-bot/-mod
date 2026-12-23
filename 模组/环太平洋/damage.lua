@@ -29,9 +29,9 @@ function damage.clear(state)
   state.damage_fx, state.damage_ratio, state.damage_stage = nil, nil, nil
 end
 
-function damage.update(state, model)
+function damage.update(state, model, ratio)
   local entity = state.entity
-  local ratio = entity.health / entity.max_health
+  ratio = ratio or entity.health / entity.max_health
   if ratio >= 1 or ratio <= 0 then
     damage.clear(state)
     return

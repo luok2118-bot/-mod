@@ -186,19 +186,26 @@ local function stock_counts(inventory)
   return counts
 end
 
-local function refresh_frontline_gui(player_index)
+local function refresh_frontline_gui(player_index, stock_cache)
   local frame, view = storage.open_guis[player_index], storage.views[player_index]
   local fl = frame and frame.valid and storage.frontlines[frame.tags.frontline]
   if not (fl and fl.entity.valid and view) then
     close_frontline_gui(player_index)
     return
   end
-  panel.refresh(view, fl, stock_counts(fl.entity.get_inventory(defines.inventory.chest)))
+  local counts = stock_cache and stock_cache[fl]
+  if not counts then
+    counts = stock_counts(fl.entity.get_inventory(defines.inventory.chest))
+    if stock_cache then stock_cache[fl] = counts end
+  end
+  panel.refresh(view, fl, counts)
 end
 
 local function refresh_open_guis()
+  if not next(storage.open_guis) then return end
+  local stock_cache = {}
   for player_index in pairs(storage.open_guis) do
-    refresh_frontline_gui(player_index)
+    refresh_frontline_gui(player_index, stock_cache)
   end
 end
 
@@ -287,19 +294,17 @@ local function update_squad(squad, tick)
 end
 
 local function start_batch(fl, core)
+  if fl.caps.gpt + fl.caps.claude + fl.caps.deepseek == 0 then
+    fl.state = "disabled"
+    return
+  end
   local inventory = fl.entity.get_inventory(defines.inventory.chest)
   local counts = stock_counts(inventory)
-  local total = 0
   for _, kind in ipairs(TYPE_ORDER) do
-    total = total + fl.caps[kind]
     if (counts["pacific-rim-" .. kind] or 0) < fl.caps[kind] then
       fl.state = "gathering"
       return
     end
-  end
-  if total == 0 then
-    fl.state = "disabled"
-    return
   end
   local batch = {}
   for _, kind in ipairs(TYPE_ORDER) do
@@ -410,8 +415,19 @@ local function advance_frontline(fl, tick)
   end
 end
 
+-- 只在本轮合并同阵营、同地表且覆盖相同区块的请求。区块边界单独处理。
+local function chart_once(charted, entity, pos)
+  local force, surface, r = entity.force, entity.surface, VISION_RADIUS
+  local x1, y1, x2, y2 = pos.x - r, pos.y - r, pos.x + r, pos.y + r
+  local key = force.index .. "/" .. surface.index .. "/" .. math.floor(x1 / 32) .. "/" ..
+    math.floor(y1 / 32) .. "/" .. math.ceil(x2 / 32) .. "/" .. math.ceil(y2 / 32)
+  if not charted[key] then
+    charted[key] = pcall(force.chart, surface, {{x1, y1}, {x2, y2}})
+  end
+end
+
 local function process_robots(tick)
-  local removed = {}
+  local removed, charted = {}, {}
   for key, robot in pairs(storage.robots) do
     local entity = robot.entity
     if not (entity and entity.valid) then
@@ -420,8 +436,9 @@ local function process_robots(tick)
       lighting.clear(robot)
       removed[#removed + 1] = key
     else
-      damage.update(robot, robot.type)
-      lighting.robot(robot, tick)
+      local ratio = entity.health / entity.max_health
+      damage.update(robot, robot.type, ratio)
+      lighting.robot(robot, tick, ratio)
       -- 类似重炮/雷达：机甲移动时周期性揭开周围地图
       if tick >= robot.next_vision then
         local pos = entity.position
@@ -429,14 +446,8 @@ local function process_robots(tick)
           or distance(pos, robot.last_vision_pos) > 6
           or (tick - robot.last_vision_tick) >= VISION_REFRESH_TICKS
         if should_chart then
-          local r = VISION_RADIUS
-          local area = {{pos.x - r, pos.y - r}, {pos.x + r, pos.y + r}}
-          local surface = entity.surface
-          local force = entity.force
-          pcall(function()
-            force.chart(surface, area)
-          end)
-          robot.last_vision_pos = {x = pos.x, y = pos.y}
+          chart_once(charted, entity, pos)
+          robot.last_vision_pos = pos
           robot.last_vision_tick = tick
         end
         robot.next_vision = tick + VISION_INTERVAL
