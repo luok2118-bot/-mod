@@ -18,6 +18,9 @@ data:extend({
     flags = {"placeable-neutral", "placeable-player", "player-creation"},
     minable = {mining_time = 1, result = "pacific-rim-frontline"},
     max_health = 2000,
+    dying_explosion = "pacific-rim-frontline-explosion",
+    corpse = "pacific-rim-frontline-remnants",
+    random_corpse_variation = true,
     collision_box = {{-2.4, -2.4}, {2.4, 2.4}},
     selection_box = {{-2.5, -2.5}, {2.5, 2.5}},
     inventory_size = 48,
@@ -34,6 +37,10 @@ core.icon = "__pacific-rim__/graphics/icons/frontline.png"
 core.flags = {"placeable-off-grid", "not-on-map", "not-blueprintable", "not-deconstructable", "not-upgradable"}
 core.hidden = true
 core.minable = nil
+-- 只有前线本体负责爆炸和残骸，内部部署机不沿用组装机的死亡效果。
+core.dying_explosion = nil
+core.dying_trigger_effect = nil
+core.corpse = nil
 core.next_upgrade = nil
 core.fast_replaceable_group = nil
 core.collision_mask = {layers = {}}
