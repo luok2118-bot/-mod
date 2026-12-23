@@ -55,7 +55,6 @@ local function mech(model, attack_frames, attack, collision_half, weapon, chassi
     walking_sound = sounds.step(model),
     -- 一轮步态只强调一次重踏，避免高速行走时两个落脚点连续抢占声道。
     running_sound_animation_positions = {1},
-    dying_explosion = "pacific-rim-" .. model .. "-explosion",
     corpse = "pacific-rim-" .. model .. "-remnants",
     random_corpse_variation = true,
     collision_box = {{-collision_half, -collision_half}, {collision_half, collision_half}},

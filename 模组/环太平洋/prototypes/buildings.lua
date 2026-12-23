@@ -19,7 +19,6 @@ data:extend({
     flags = {"placeable-player", "player-creation"},
     minable = {mining_time = 1, result = "pacific-rim-frontline"},
     max_health = 2000,
-    dying_explosion = "pacific-rim-frontline-explosion",
     corpse = "pacific-rim-frontline-remnants",
     random_corpse_variation = true,
     collision_box = {{-2.4, -2.4}, {2.4, 2.4}},

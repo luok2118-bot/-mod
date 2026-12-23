@@ -7,7 +7,7 @@ function hangar.clear(fl)
   for _, object in pairs(fl.visuals or {}) do
     if object.valid then object.destroy() end
   end
-  fl.visuals, fl.phase, fl.last_progress = nil, nil, nil
+  fl.visuals, fl.phase, fl.last_progress, fl.lanes = nil, nil, nil, nil
 end
 
 -- 每种机型展示一台，前两台向两侧分流，最后一台走中间。
@@ -27,8 +27,9 @@ function hangar.lanes(batch)
 end
 
 local function frame(fl, name, index, offset, scale, light)
-  local target = {type = "entity", entity = fl.entity, offset = offset or {0, 0}}
   local obj = fl.visuals[name]
+  if not offset and obj and obj.valid and obj.animation_frame == index then return end
+  local target = {type = "entity", entity = fl.entity, offset = offset or {0, 0}}
   if not (obj and obj.valid) then
     obj = rendering.draw_animation{
       animation = "pacific-rim-" .. name, target = target, surface = fl.entity.surface,
@@ -37,7 +38,7 @@ local function frame(fl, name, index, offset, scale, light)
     }
     fl.visuals[name] = obj
   else
-    obj.animation_frame = index
+    if obj.animation_frame ~= index then obj.animation_frame = index end
     if offset then
       obj.target = target
       obj.x_scale, obj.y_scale = scale, scale
@@ -94,7 +95,8 @@ function hangar.update(fl)
   else
     local q = (p - OPEN_AT) / (1 - OPEN_AT)
     frame(fl, phase, math.min(bay.gate_frames - 1, math.floor(q * bay.gate_frames)))
-    for i, lane in ipairs(hangar.lanes(fl.batch)) do
+    fl.lanes = fl.lanes or hangar.lanes(fl.batch)
+    for i, lane in ipairs(fl.lanes) do
       local start = 0.17 + (i - 1) * 0.16
       if q > start then
         local t = clamp((q - start) / (1 - start))

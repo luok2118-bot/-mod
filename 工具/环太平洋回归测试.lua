@@ -79,7 +79,8 @@ for _, model in ipairs(models) do
   end
   check_sound(unit.walking_sound)
   check_sound(attack.sound)
-  check_sound(data.raw.explosion[unit.dying_explosion].sound)
+  assert(not unit.dying_explosion)
+  check_sound(data.raw.explosion[prefix .. model .. "-explosion"].sound)
 end
 local core = data.raw["assembling-machine"][prefix .. "deployer"]
 check_sound(core.working_sound.sound)
@@ -136,7 +137,7 @@ local events = {}
 storage = {}
 defines = {
   events = setmetatable({}, {__index = function(_, key) return key end}),
-  inventory = {chest = 1}, command = {stop = 1, attack = 2}, distraction = {by_anything = 1},
+  build_check_type = {script = 1}, inventory = {chest = 1}, command = {stop = 1, attack = 2}, distraction = {by_anything = 1},
   relative_gui_type = {container_gui = 1}, relative_gui_position = {right = 1},
 }
 script = {
@@ -189,7 +190,7 @@ local force = {
   get_cease_fire = function(other) return other == truce end,
   chart = function() charts = charts + 1 end,
 }
-local surface = {index = 1, darkness = 0}
+local surface = {valid = true, index = 1, darkness = 0}
 local front = {
   name = prefix .. "frontline", position = {x = 0, y = 0}, unit_number = 1, surface = surface,
   valid = true, health = 2000, max_health = 2000, force = force, get_inventory = function() return inventory end,
@@ -213,6 +214,15 @@ surface.find_entities_filtered = function(filter)
     table.insert(list, far)
   end
   return list
+end
+local reserved, check_tick, available = {}, -1, 0
+surface.can_place_entity = function(spec)
+  if game.tick ~= check_tick then check_tick, available, reserved = game.tick, capacity, {} end
+  local id = spec.position.x .. "/" .. spec.position.y
+  assert(not reserved[id], "重复占用出仓点")
+  if available == 0 then return false end
+  available, reserved[id] = available - 1, true
+  return true
 end
 surface.find_non_colliding_position = function(_, pos)
   if units < capacity then return pos end
@@ -238,7 +248,8 @@ surface.create_entity = function(t)
   t.destroy = function() t.valid, units = false, units - 1 end
   return t
 end
-game = {surfaces = {surface}, tick = 0, get_player = function() return player end}
+player.position, player.surface = {x = 0, y = 0}, surface
+game = {surfaces = {surface}, connected_players = {player}, tick = 0, get_player = function() return player end}
 require("control")
 local function tick(n)
   game.tick = n
@@ -277,6 +288,7 @@ assert(#cues == 2 and cues[2] == prefix .. "frontline-lock")
 fl.core.products_finished = 1
 tick(105)
 assert(fl.finished and fl.core.disabled_by_script and units == 0 and not next(storage.robots))
+assert(uid == 100 and fl.retry_at == 225, "空间不足时不应创建临时机甲")
 capacity = 150
 research(force, 3, 2)
 tick(210)
@@ -305,7 +317,10 @@ assert(fl.caps.gpt == 0 and not widgets["pr-gpt-minus"].enabled)
 local key, squad = next(storage.squads)
 assert(squad.group.command.target == near)
 assert(charts > 0 and charts < 50)
-for n = 240, 270, 15 do tick(n) end
+local function run(first, last)
+  for n = first, last do tick(n) end
+end
+run(226, 284)
 assert(charts == 4)
 print("通过：缺料、断电、升级保留批次、部署回滚、150 台混合品质重试和分批探图")
 
@@ -322,9 +337,9 @@ end
 rendering.draw_light, rendering.draw_sprite = light, light
 surface.darkness = 0.85
 defines.group_state = {attacking_target = 2, attacking_distraction = 3}
-tick(285)
+run(285, 299)
 writes = 0
-for n = 300, 345, 15 do tick(n) end
+run(300, 359)
 assert(writes == 600, "夜间稳态只需更新脚下光晕的亮度")
 local scout = storage.robots[key]
 local beam = scout.lights.beam
@@ -384,7 +399,7 @@ events.change()
 events.change()
 assert(storage.squads[orphan].members[orphan] and units == 150)
 assert(storage.squads[key] == squad and squad.members[key])
-tick(5670)
+run(5656, 5670)
 assert(storage.squads[orphan].target == near)
 print("通过：友军过滤、近距索敌、远距回退、超时换巢、等待重试和小队恢复")
 
@@ -404,7 +419,7 @@ local total = storage.reports[force.index].total
 assert(total.kills == 2 and total.nests == 1 and total.deployed == 150)
 events.on_entity_died{entity = agent}
 agent.valid = false
-tick(5685)
+run(5671, 5685)
 assert(total.lost == 1 and total.alive == 149 and fl.report.total.lost == 1)
 assert(fl.report.total.kills == 2 and fl.report.total.nests == 1)
 print("通过：前线和阵营战报、快捷调整、部署回滚不计数、友军排除、拆除后战绩和阵亡去重")
@@ -417,3 +432,83 @@ assert(survivor.report_force == 2)
 events.on_entity_died{entity = survivor.entity}
 assert(storage.reports[2].total.lost == 2 and fl.report.total.alive == 148)
 print("通过：暂停前线跳过库存检查、多人共用查询、独立切换视图和阵营合并后继续记分")
+
+-- 预检通过后引擎仍有可能拒绝创建。不能遗留轮转项或重复统计。
+storage, units, capacity = {}, 0, 150
+events.init()
+local dock = storage.frontlines[1]
+local create = surface.create_entity
+local tries = 0
+dock.core = {valid = true, energy = 1, products_finished = 1, crafting_progress = 0}
+dock.batch = {{name = prefix .. "gpt", count = 10, quality = "rare"}}
+dock.finished = true
+surface.create_entity = function(t)
+  tries = tries + 1
+  if tries == 3 then return nil end
+  return create(t)
+end
+tick(5700)
+assert(tries == 3 and units == 0 and not next(storage.robots) and not next(storage.reports))
+for i = 0, 14 do assert(not next(storage.rotation.robots[i])) end
+assert(dock.batch and dock.retry_at == 5820 and dock.state == "blocked")
+capacity = 0
+for _, delay in ipairs({240, 480, 600, 600}) do
+  local retry = dock.retry_at
+  tick(retry)
+  assert(dock.retry_at == retry + delay and tries == 3 and units == 0)
+end
+capacity, surface.create_entity = 150, create
+tick(dock.retry_at)
+assert(units == 10 and dock.report.total.deployed == 10 and not dock.batch and not dock.retry_delay)
+print("通过：拒绝创建时整队回滚、清理轮转项、堵塞退避和恢复后只记一次出击")
+
+local blasts, cleared = 0, 0
+surface.create_entity = function(t)
+  assert(data.raw.explosion[t.name] and not t.target)
+  blasts = blasts + 1
+end
+local function die_at(n, model, prototype)
+  local corpse = {valid = true, name = prefix .. model .. "-remnants"}
+  corpse.destroy = function()
+    assert(corpse.valid)
+    corpse.valid, cleared = false, cleared + 1
+  end
+  events.on_post_entity_died{prototype = {name = prototype}, surface_index = 1, position = front.position,
+    tick = n, corpses = {corpse}}
+end
+for i = 1, 500 do die_at(9000, "gpt", upgrades.name("gpt", 4, 4)) end
+assert(blasts == 96 and cleared == 116)
+die_at(9079, "claude", upgrades.name("claude", 0, 0))
+assert(blasts == 96)
+die_at(9080, "deepseek", upgrades.name("deepseek", 2, 4))
+assert(blasts == 97)
+for i = 1, 65 do die_at(9080, "frontline", front.name) end
+assert(blasts == 113 and cleared == 119)
+die_at(9300, "gpt", "small-biter")
+assert(blasts == 113 and cleared == 119)
+events.on_surface_deleted{surface_index = 1}
+assert(not storage.debris[1] and not storage.search.maps[1])
+print("通过：爆炸按持续时间限流、优先清理旧残骸、机库与机甲独立限额，忽略外部实体")
+
+local batch = {}
+for _, model in ipairs(models) do batch[#batch + 1] = {name = prefix .. model, count = 50} end
+local names = {gpt = "gpt", claude = "claude", deepseek = "deepseek"}
+local lanes = require("hangar").lanes(batch)
+for phase = 0, 4 do
+  for _, blocked in ipairs({false, true}) do
+    surface.can_place_entity = function(spec)
+      return not blocked or spec.position.x ~= -1.25 or spec.position.y ~= 3.1
+    end
+    local plan = assert(require("staging").plan(front, batch, lanes, names, phase))
+    assert(#plan == 150)
+    for i, item in ipairs(plan) do
+      local a = item.position
+      if not blocked and i <= 3 then assert(a.x == lanes[i].x and a.y == 3.1) end
+      for j = 1, i - 1 do
+        local b = plan[j].position
+        assert(math.abs(a.x - b.x) > 1 or math.abs(a.y - b.y) > 1, "预留点碰撞")
+      end
+    end
+  end
+end
+print("通过：预检重试保留三条坡道对位，单个出口受阻时 150 台机甲互不重叠")

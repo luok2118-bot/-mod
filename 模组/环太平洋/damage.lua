@@ -29,7 +29,7 @@ function damage.clear(state)
   state.damage_fx, state.damage_ratio, state.damage_stage = nil, nil, nil
 end
 
-function damage.update(state, model, ratio)
+function damage.update(state, model, ratio, stepped)
   local entity = state.entity
   ratio = ratio or entity.health / entity.max_health
   if ratio >= 1 or ratio <= 0 then
@@ -37,6 +37,8 @@ function damage.update(state, model, ratio)
     return
   end
   local stage = severity(ratio)
+  -- 火花、起火等档位立即生效。只对同档位内的缩放与播放速度按 5% 血量量化。
+  if stepped then ratio = math.floor(ratio * 20) / 20 end
   if state.damage_stage ~= stage then
     damage.clear(state)
     state.damage_stage, state.damage_fx = stage, {}

@@ -21,7 +21,10 @@ local function unit_names(force)
 end
 
 local CORE_NAME = "pacific-rim-deployer"
-local RETRY_TICKS = 300
+local targeting = require("targeting")
+local staging = require("staging")
+local cadence = require("cadence")
+local wrecks = require("wrecks")
 local DISPATCH_RETRY_TICKS = 120
 local ATTACK_STUCK_TIMEOUT = 3600
 local BLACKLIST_TICKS = 1800
@@ -37,6 +40,9 @@ local DISTRACTION = defines.distraction
 local function init_storage()
   storage.frontlines = storage.frontlines or {}
   storage.robots = storage.robots or {}
+  storage.debris = storage.debris or {}
+  targeting.reset()
+  cadence.reset()
   storage.squads = storage.squads or {}
   storage.open_guis = storage.open_guis or {}
   storage.views = storage.views or {}
@@ -119,13 +125,10 @@ local function attack_command(target)
     distraction = DISTRACTION,
   }
 end
-local function spawn_mech(surface, position, force, type_key, quality, exit, names)
+local function spawn_mech(surface, position, force, type_key, quality, planned, names)
   local unit_name = names[type_key]
-  if not unit_name then
-    return nil
-  end
-  local pos = exit and surface.find_non_colliding_position(unit_name, exit, 0.5, 0.25)
-  if not pos then pos = surface.find_non_colliding_position(unit_name, position, 24, 0.5) end
+  if not unit_name then return nil end
+  local pos = planned or surface.find_non_colliding_position(unit_name, position, 24, 0.5)
   if not pos then
     return nil
   end
@@ -135,45 +138,8 @@ local function spawn_mech(surface, position, force, type_key, quality, exit, nam
   end
   storage.robots[unit.unit_number] = {entity = unit, type = type_key,
     next_vision = game.tick + (unit.unit_number % 4) * 15, last_vision_tick = game.tick}
+  cadence.track("robots", unit.unit_number, storage.robots[unit.unit_number])
   return unit
-end
-
-local spawner_cache_tick
-local spawner_cache = {}
-
-local function nearest(candidates, position, force, tick, blacklist)
-  local best, best_dist = nil, math.huge
-  for _, spawner in pairs(candidates) do
-    if spawner.valid and is_hostile(force, spawner.force) then
-      local expiry = blacklist and blacklist[spawner.unit_number]
-      if not expiry or expiry <= tick then
-        local pos = spawner.position
-        local dx, dy = position.x - pos.x, position.y - pos.y
-        local d = dx * dx + dy * dy
-        if d < best_dist then best, best_dist = spawner, d end
-      end
-    end
-  end
-  return best, best_dist
-end
-
-local function find_nearest_spawner(surface, position, force, tick, blacklist)
-  if spawner_cache_tick ~= tick then
-    spawner_cache_tick = tick
-    spawner_cache = {}
-  end
-  local spawners = spawner_cache[surface.index]
-  if not spawners then
-    -- 先查附近的虫巢。若没有可选目标，再在同一帧内共享全图查询结果。
-    local radius = 128
-    local nearby = surface.find_entities_filtered{type = "unit-spawner", position = position, radius = radius}
-    local target, d = nearest(nearby, position, force, tick, blacklist)
-    if target and d <= radius * radius then return target end
-    spawners = surface.find_entities_filtered{type = "unit-spawner"}
-    spawner_cache[surface.index] = spawners
-  end
-  local target = nearest(spawners, position, force, tick, blacklist)
-  return target
 end
 
 -- ===== 前线 GUI =====
@@ -236,35 +202,42 @@ local function form_squad(members, blacklist, target, tick)
     robot.target_spawner = nil
   end
   storage.squads[first] = squad
+  cadence.track("squads", first, squad)
+  squad.next_audit = tick + 60
   if target and target.valid then
     order_attack(squad, target, tick)
   else
     group.set_command{type = defines.command.stop}
+    targeting.request(first, squad)
   end
   return true
 end
 
-local function update_squad(squad, tick)
+local function update_squad(key, squad, tick)
   local group = squad.group
   local rebuilt = false
-  for key in pairs(squad.members) do
-    local robot = storage.robots[key]
-    if not (robot and robot.entity.valid) then
-      squad.members[key] = nil
-    else
-      local unit = robot.entity
-      if not (group and group.valid) then
-        group = unit.surface.create_unit_group{position = unit.position, force = unit.force}
-        squad.group = group
-        rebuilt = true
-      end
-      if group and unit.commandable.parent_group ~= group then
-        group.add_member(unit)
+  if not (group and group.valid) or tick >= (squad.next_audit or 0) then
+    squad.next_audit = tick + 60
+    for key in pairs(squad.members) do
+      local robot = storage.robots[key]
+      if not (robot and robot.entity.valid) then
+        squad.members[key] = nil
+      else
+        local unit = robot.entity
+        if not (group and group.valid) then
+          group = unit.surface.create_unit_group{position = unit.position, force = unit.force}
+          squad.group = group
+          rebuilt = true
+        end
+        if group and unit.commandable.parent_group ~= group then
+          group.add_member(unit)
+        end
       end
     end
   end
   if not next(squad.members) then return false end
   if not (group and group.valid) then return true end
+  if squad.searching then return true end
   local target = squad.target
   if target and target.valid and is_hostile(group.force, target.force) then
     if rebuilt or not (squad.last_dist and squad.last_health and squad.progress_tick) then
@@ -282,14 +255,9 @@ local function update_squad(squad, tick)
   elseif not target and not rebuilt and tick < squad.retry_at then
     return true
   end
-  local next_target = find_nearest_spawner(group.surface, group.position, group.force, tick, squad.blacklist)
-  if next_target then
-    order_attack(squad, next_target, tick)
-  else
-    if target or rebuilt then group.set_command{type = defines.command.stop} end
-    squad.target = nil
-    squad.retry_at = tick + RETRY_TICKS
-  end
+  if target or rebuilt then group.set_command{type = defines.command.stop} end
+  squad.target = nil
+  targeting.request(key, squad)
   return true
 end
 
@@ -337,40 +305,25 @@ local function deploy(fl, tick)
       damage.clear(storage.robots[key])
       lighting.clear(storage.robots[key])
       storage.robots[key].entity.destroy()
-      storage.robots[key] = nil
+      cadence.remove("robots", key)
     end
   end
-  -- 先给动画中的各机型安排坡道出口，再按原有规则部署其余成员。
-  local leaders = {}
-  for _, lane in ipairs(hangar.lanes(fl.batch)) do
-    leaders[lane.name] = {x = entity.position.x + lane.x, y = entity.position.y + 3.1}
+  local plan = staging.plan(entity, fl.batch, hangar.lanes(fl.batch), names, fl.slot_phase)
+  if not plan then
+    fl.slot_phase = (fl.slot_phase or 0) + 1
+    return false
   end
-  local function place(stack, exit)
-    local kind = stack.name:sub(#"pacific-rim-" + 1)
-    local unit = spawn_mech(entity.surface, entity.position, entity.force, kind, stack.quality, exit, names)
+  for _, item in ipairs(plan) do
+    local unit = spawn_mech(entity.surface, entity.position, entity.force,
+      item.kind, item.quality, item.position, names)
     if not unit then
       rollback()
       return false
     end
     members[unit.unit_number] = true
-    return true
-  end
-  local placed = {}
-  for i, stack in ipairs(fl.batch) do
-    local exit = leaders[stack.name]
-    if exit then
-      if not place(stack, exit) then return false end
-      placed[i], leaders[stack.name] = 1, nil
-    end
-  end
-  for i, stack in ipairs(fl.batch) do
-    for _ = 1, stack.count - (placed[i] or 0) do
-      if not place(stack) then return false end
-    end
   end
   fl.spawner_blacklist = fl.spawner_blacklist or {}
-  local target = find_nearest_spawner(entity.surface, entity.position, entity.force, tick, fl.spawner_blacklist)
-  if form_squad(members, fl.spawner_blacklist, target, tick) then
+  if form_squad(members, fl.spawner_blacklist, nil, tick) then
     for key in pairs(members) do records.deploy(storage.robots[key], fl) end
     return true
   end
@@ -406,13 +359,22 @@ local function advance_frontline(fl, tick)
     hangar.finish(fl)
     fl.finished = true
   end
-  if tick < fl.retry_at then return end
+  if tick >= fl.retry_at then cadence.enqueue(fl) end
+end
+
+local function launch(tick)
+  local fl = cadence.pop()
+  if not fl then return end
   if deploy(fl, tick) then
+    fl.retry_delay, fl.retry_at, fl.slot_phase = nil, 0, nil
     fl.batch, fl.finished, fl.state = nil, nil, "gathering"
   else
     fl.state = "blocked"
-    fl.retry_at = tick + DISPATCH_RETRY_TICKS
+    fl.retry_delay = math.min(600, fl.retry_delay and fl.retry_delay * 2 or DISPATCH_RETRY_TICKS)
+    fl.retry_at = tick + fl.retry_delay
   end
+  hangar.update(fl)
+  lighting.frontline(fl, tick)
 end
 
 -- 只在本轮合并同阵营、同地表且覆盖相同区块的请求。区块边界单独处理。
@@ -427,35 +389,43 @@ local function chart_once(charted, entity, pos)
 end
 
 local function process_robots(tick)
-  local removed, charted = {}, {}
-  for key, robot in pairs(storage.robots) do
+  local due = cadence.due("robots", tick)
+  if not next(due) then return end
+  local window = math.floor(tick / 15)
+  if storage.vision.window ~= window then storage.vision = {window = window} end
+  local observers = cadence.observers()
+  for key in pairs(due) do
+    local robot = storage.robots[key]
     local entity = robot.entity
     if not (entity and entity.valid) then
       records.retire(robot, false)
       damage.clear(robot)
       lighting.clear(robot)
-      removed[#removed + 1] = key
+      cadence.remove("robots", key)
     else
-      local ratio = entity.health / entity.max_health
-      damage.update(robot, robot.type, ratio)
-      lighting.robot(robot, tick, ratio)
-      -- 类似重炮/雷达：机甲移动时周期性揭开周围地图
+      local pos = entity.position
+      local tier = cadence.detail(observers, entity.surface.index, pos)
+      local changed = robot.detail ~= tier
+      if changed then
+        robot.detail = tier
+        if tier == 0 then lighting.clear(robot) end
+      end
+      if changed or tick >= (robot.next_visual or 0) then
+        local ratio = entity.health / entity.max_health
+        damage.update(robot, robot.type, ratio, true)
+        if tier > 0 then lighting.robot(robot, tick, ratio, pos, tier) end
+        robot.next_visual = tick + (tier == 2 and 15 or tier == 1 and 30 or 60)
+      end
       if tick >= robot.next_vision then
-        local pos = entity.position
-        local should_chart = (not robot.last_vision_pos)
-          or distance(pos, robot.last_vision_pos) > 6
-          or (tick - robot.last_vision_tick) >= VISION_REFRESH_TICKS
-        if should_chart then
-          chart_once(charted, entity, pos)
-          robot.last_vision_pos = pos
-          robot.last_vision_tick = tick
+        if not robot.last_vision_pos or distance(pos, robot.last_vision_pos) > 6
+          or tick - robot.last_vision_tick >= VISION_REFRESH_TICKS then
+          chart_once(storage.vision, entity, pos)
+          robot.last_vision_pos, robot.last_vision_tick = pos, tick
         end
         robot.next_vision = tick + VISION_INTERVAL
       end
-
     end
   end
-  for _, key in ipairs(removed) do storage.robots[key] = nil end
 end
 
 local function clear_expired(blacklist, tick)
@@ -494,6 +464,7 @@ script.on_configuration_changed(function()
     hangar.clear(fl)
     damage.clear(fl)
     lighting.clear(fl)
+    fl.queued = nil
     fl.retry_at = fl.retry_at or 0
     if fl.core and fl.core.valid then
       fl.previous_count = fl.previous_count or fl.core.products_finished
@@ -515,7 +486,9 @@ script.on_configuration_changed(function()
   end
   storage.pending_launches, storage.plants, storage.crafting_events = nil, nil, nil
   local assigned = {}
-  for _, squad in pairs(storage.squads) do
+  for key, squad in pairs(storage.squads) do
+    cadence.track("squads", key, squad)
+    squad.searching, squad.next_audit = nil, nil
     squad.blacklist = squad.blacklist or {}
     squad.retry_at = squad.retry_at or 0
     for key in pairs(squad.members) do assigned[key] = true end
@@ -524,6 +497,8 @@ script.on_configuration_changed(function()
     damage.clear(robot)
     lighting.clear(robot)
     local entity = robot.entity
+    cadence.track("robots", key, robot)
+    robot.next_visual, robot.detail = nil, nil
     robot.next_vision = robot.next_vision or game.tick
     robot.last_vision_tick = robot.last_vision_tick or game.tick
     if entity.valid and (assigned[key] or robot.state == "in_squad" or robot.state == "attacking" or robot.idle_mode == "spawner") then
@@ -543,7 +518,7 @@ script.on_configuration_changed(function()
           entity.surface.spill_item_stack{position = entity.position, stack = stack, enable_looted = true}
         end
         entity.destroy()
-        storage.robots[key] = nil
+        cadence.remove("robots", key)
       end
     end
   end
@@ -582,6 +557,13 @@ on_event("on_robot_mined_entity", handle_removed)
 on_event("on_entity_died", function(event)
   records.kill(event, is_hostile)
   handle_removed(event, true)
+end)
+script.on_event(defines.events.on_post_entity_died, wrecks.after_death, {
+  {filter = "type", type = "unit"}, {filter = "type", type = "container"},
+})
+on_event("on_surface_deleted", function(event)
+  storage.debris[event.surface_index] = nil
+  storage.search.maps[event.surface_index] = nil
 end)
 on_event("on_forces_merging", records.merge)
 on_event("on_player_removed", function(event) close_frontline_gui(event.player_index) end)
@@ -675,24 +657,28 @@ script.on_event(defines.events.on_tick, function(event)
       if fl.entity.valid then
         advance_frontline(fl, tick)
         damage.update(fl, "frontline")
-        hangar.update(fl)
-        lighting.frontline(fl, tick)
+        if not fl.queued then
+          hangar.update(fl)
+          lighting.frontline(fl, tick)
+        end
       else
         remove_frontline(key)
       end
     end
-    process_robots(tick)
-    for key, squad in pairs(storage.squads) do
-      if not update_squad(squad, tick) then storage.squads[key] = nil end
-    end
   elseif tick % 3 == 0 then
     for _, fl in pairs(storage.frontlines) do
-      if fl.batch and fl.entity.valid then
+      if fl.batch and not fl.finished and fl.entity.valid then
         hangar.update(fl)
         lighting.frontline(fl, tick)
       end
     end
   end
+  launch(tick)
+  process_robots(tick)
+  for key in pairs(cadence.due("squads", tick)) do
+    if not update_squad(key, storage.squads[key], tick) then cadence.remove("squads", key) end
+  end
+  targeting.run(tick, is_hostile, order_attack)
   if tick % 30 == 0 then
     refresh_open_guis()
   end

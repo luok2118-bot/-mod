@@ -22,7 +22,7 @@ end
 function lighting.clear(state)
   if not state.lights then return end
   for key in pairs(state.lights) do remove(state.lights, key) end
-  state.lights, state.light_position = nil, nil
+  state.lights, state.light_position, state.light_cache = nil, nil, nil
   state.light_power, state.light_output, state.light_hp = nil, nil, nil
 end
 
@@ -85,11 +85,11 @@ local function panel(state, key, color, level)
   end
 end
 
-function lighting.robot(robot, tick, ratio)
+function lighting.robot(robot, tick, ratio, position, tier)
   local output, hp, phase = night(robot, tick, ratio)
   if not output then return end
   local unit, last = robot.entity, robot.light_position
-  local pos = unit.position
+  local pos = position or unit.position
   robot.light_position = pos
   local moving = last and (last.x ~= pos.x or last.y ~= pos.y)
   local command = unit.commandable
@@ -111,8 +111,12 @@ function lighting.robot(robot, tick, ratio)
     panel(robot, "pilot", alert and red or color, output * (alert and (0.36 + 0.64 * pulse) or power))
   end
   local fill = alert and (0.34 + 0.48 * pulse) or (0.20 + power * 0.32 + 0.09 * pulse)
-  local same_color = robot.light_hp and (robot.light_hp <= 0.40) == alert
-  illuminate(robot, "pool", alert and red or color, fill * output, 0.62, -0.32, same_color)
+  if tier == 1 then
+    if robot.lights.pool then remove(robot.lights, "pool") end
+  else
+    local same_color = robot.light_hp and (robot.light_hp <= 0.40) == alert
+    illuminate(robot, "pool", alert and red or color, fill * output, 0.62, -0.32, same_color)
+  end
   if changed then robot.light_power, robot.light_output, robot.light_hp = power, output, hp end
 end
 
@@ -121,7 +125,9 @@ local function overlay(fl, key, base, level)
   local obj = fl.lights[key]
   local exit = key:sub(1, 5) == "exit-"
   if exit then level = level * base.color.a end
-  if not (obj and obj.valid) then
+  local cache = fl.light_cache
+  local fresh = not (obj and obj.valid)
+  if fresh then
     obj = rendering.draw_animation{
       animation = "pacific-rim-" .. key .. "-light", target = base.target,
       surface = fl.entity.surface, animation_speed = 0, light_mode = "light",
@@ -129,9 +135,12 @@ local function overlay(fl, key, base, level)
     }
     fl.lights[key] = obj
   end
-  obj.animation_frame = base.animation_frame
-  obj.color = tint(white, level)
-  if exit then
+  if fresh or obj.animation_frame ~= base.animation_frame then obj.animation_frame = base.animation_frame end
+  if fresh or cache[key] ~= level then
+    obj.color = tint(white, level)
+    cache[key] = level
+  end
+  if exit and (fresh or cache.progress ~= fl.last_progress) then
     obj.target = base.target
     obj.x_scale, obj.y_scale = base.x_scale, base.y_scale
   end
@@ -156,11 +165,23 @@ function lighting.frontline(fl, tick)
     level = 0.22
   end
   local alarm = hp <= 0.40
-  panel(fl, "signal", alarm and red or color, output * (alarm and (0.38 + 0.62 * pulse) or level))
-  illuminate(fl, "ramp", color, 0.74 * output * level, 1.10, 1.68)
+  local cache = fl.light_cache or {}
+  fl.light_cache = cache
+  -- 持久化数值或字符串，避免把读档前的颜色表引用作为缓存键。
+  local function needs(key, name, value)
+    local obj = fl.lights[key]
+    if obj and obj.valid and cache[key] == value and cache[key .. "-color"] == name then return false end
+    cache[key], cache[key .. "-color"] = value, name
+    return true
+  end
+  local tone = color == amber and "amber" or color == green and "green" or color == ice and "ice" or "red"
+  local signal = output * (alarm and (0.38 + 0.62 * pulse) or level)
+  if needs("signal", alarm and "red" or tone, signal) then panel(fl, "signal", alarm and red or color, signal) end
+  local power = output * level
+  if needs("ramp", tone, power) then illuminate(fl, "ramp", color, 0.74 * power, 1.10, 1.68) end
   if powered then
-    panel(fl, "coils", ice, output * level)
-    illuminate(fl, "roof", ice, output * level * 0.52, 1.40, -0.88)
+    if needs("coils", "ice", power) then panel(fl, "coils", ice, power) end
+    if needs("roof", "ice", power) then illuminate(fl, "roof", ice, power * 0.52, 1.40, -0.88) end
   else
     remove(fl.lights, "coils")
     remove(fl.lights, "roof")
@@ -173,8 +194,9 @@ function lighting.frontline(fl, tick)
   end
   if powered and fl.visuals then
     for key, base in pairs(fl.visuals) do
-      if base.valid then overlay(fl, key, base, output * level) end
+      if base.valid then overlay(fl, key, base, power) end
     end
+    cache.progress = fl.last_progress
   end
 end
 
