@@ -1,0 +1,9 @@
+{
+  "name": "pacific-rim",
+  "version": "0.3.0",
+  "title": "环太平洋",
+  "author": "工作台",
+  "factorio_version": "2.1",
+  "dependencies": ["base >= 2.1.0", "space-age >= 2.1.0"],
+  "description": "环太平洋主题 Mod：在电磁工厂生产 GPT、CLAUDE、DEEPSEEK 三种机甲，将成品运至前线，按自定编队生产并整队部署进攻虫巢。"
+}

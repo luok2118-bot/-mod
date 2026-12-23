@@ -1,0 +1,2 @@
+-- 数据阶段入口：在此用 data:extend 注册新原型，或加载 prototypes/ 下拆分的原型文件。
+-- 画质修复相关的覆盖类改动请放在 data-final-fixes.lua 中。

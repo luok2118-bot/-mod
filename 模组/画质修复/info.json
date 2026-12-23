@@ -1,0 +1,9 @@
+{
+  "name": "graphics-fix",
+  "version": "0.1.0",
+  "title": "画质修复",
+  "author": "工作台",
+  "factorio_version": "2.1",
+  "dependencies": ["base >= 2.1.0"],
+  "description": "画质修复 Mod 的预开发模板，目前仅提供状态命令。"
+}

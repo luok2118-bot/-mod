@@ -1,31 +1,52 @@
 # 异星工场 Mod 工作台
 
-目标为 Windows 上的 Factorio 2.0 基础游戏。打包工具使用 Python 3 标准库。示例 Mod 提供中英文界面，可在游戏控制台输入 `/workbench-status` 查看当前加载的版本。
+目标为 Windows 上的 Factorio 2.1 基础游戏。打包工具使用 Python 3 标准库。`模组/` 目录下可同时存放多个 Mod，每个 Mod 提供中英文界面，可在游戏控制台输入 `/<内部名称>-status` 查看当前加载的版本。
+
+| 目录 | 内部名称 | 中文名称 | 状态命令 |
+| --- | --- | --- | --- |
+| `模组/画质修复` | `graphics-fix` | 画质修复 | `/graphics-fix-status` |
+| `模组/环太平洋` | `pacific-rim` | 环太平洋 | `/pacific-rim-status` |
+
+## 环太平洋 Mod 内容
+
+- 三项机甲科技都以电磁工厂为前置。「环太平洋计划」解锁前线与 GPT，随后可分别研究 CLAUDE 和 DEEPSEEK。GPT 使用中型撕咬虫的近战攻击，CLAUDE 使用冲锋枪和普通弹匣，DEEPSEEK 使用火箭发射器和普通火箭。
+- 本 Mod 依赖太空 DLC（`space-age`），没有该 DLC 无法启用；工作台会根据 `info.json` 的依赖自动启用对应扩展包。
+- 电磁工厂产出可运输的机甲物品。用机械臂把机甲送入前线，或打开前线手动放入缓存。
+- 在前线分别设置 GPT、CLAUDE、DEEPSEEK 的每队用量（每种 0–50 台，默认 4 / 3 / 3）。任一种缺料都不会开工，全设为 0 则暂停。
+- 每次开工扣除一整队原料，保留各台机甲的品质。通电后基础生产时间为 10 秒，可在前线面板打开两个插件槽，安装速度或节能插件。产能插件无法增加机甲数量。中途修改编制对下一队生效。
+- 生产完成后整队同时部署并进攻虫巢。空间不足时保留已完成批次，腾出空间后重试；没有虫巢时，部署的小队原地等待目标。
+- 每批部署的机甲组成一支小队，共用原版虫群寻路。目标被摧毁后，幸存成员一起转向下一个虫巢。受阻的小队会换目标，同一前线也会暂时跳过该虫巢。每台机甲仍会周期性揭开周围地图。
+- 管理员调试命令 `/pacific-rim-spawn <gpt|claude|deepseek> [数量]` 在玩家位置生成机甲，并报告实际生成数量。
+- 设计文档见 `文档/环太平洋设计.md`，占位素材由 `工具/生成环太平洋占位图.py` 生成。
 
 ## 开发与试玩
 
-在本目录打开 PowerShell，按需执行下列命令。
+在本目录打开 PowerShell，按需执行下列命令。命令末尾可附加 Mod 目录名或内部名称；省略时对全部 Mod 执行（`play` 在存在多个 Mod 时必须指定）。
 
 | 命令 | 用途 |
 | --- | --- |
-| `python workbench.py check` | 检查 Mod 元数据必填字段、内部名称和版本格式 |
-| `python workbench.py build` | 将 mod 目录打成 Factorio 格式的 ZIP，校验后写入 dist |
-| `python workbench.py smoke` | 重新打包，用本机游戏创建临时地图，再加载并运行 60 tick |
-| `python workbench.py play` | 重新打包并打开游戏，进入地图后可使用示例命令 |
+| `python 工作台.py list` | 列出 `模组/` 下的所有 Mod |
+| `python 工作台.py check [mod]` | 检查 Mod 元数据必填字段、内部名称和版本格式 |
+| `python 工作台.py build [mod]` | 将 Mod 目录打成 Factorio 格式的 ZIP，校验后写入 `发布/` |
+| `python 工作台.py smoke [mod]` | 重新打包，用本机游戏创建临时地图，再加载并运行 60 tick |
+| `python 工作台.py play <mod>` | 重新打包并打开游戏，进入地图后可使用状态命令 |
 
-试玩和建图需要完整的 Factorio 2.0 游戏安装。工具查找 PATH、Steam 库和常见安装位置。也可以在当前 PowerShell 窗口指定实际路径后重试。
+试玩和建图需要完整的 Factorio 2.1 游戏安装。工具查找 PATH、Steam 库和常见安装位置。也可以在当前 PowerShell 窗口指定实际路径后重试。
 
 ```powershell
 $env:FACTORIO_EXE = 'E:\Games\Factorio\bin\x64\factorio.exe'
-python workbench.py smoke
+python 工作台.py smoke 环太平洋
 ```
 
-测试配置、日志、试玩存档和按版本区分的测试包保存在项目的 `.factorio/` 下。游戏启动失败时查看 `.factorio/factorio-current.log`。退出试玩后再开始下一轮建图或试玩。
+测试配置、日志、试玩存档和按版本区分的测试包保存在项目的 `.游戏状态/` 下。游戏启动失败时查看 `.游戏状态/factorio-current.log`。退出试玩后再开始下一轮建图或试玩。
 
-## 修改示例
+## 修改 Mod
 
-- 在 `mod/control.lua` 编写运行时命令和事件。修改后退出游戏并重新运行 play。
-- 在 `mod/locale/zh-CN/` 和 `mod/locale/en/` 维护玩家可见文本。
-- 新增物品、配方、科技等原型时，在 `mod/data.lua` 中用 `data:extend` 注册，或从该文件加载拆分的原型文件。
-- 在 `mod/info.json` 设置内部名称、标题、作者、版本和依赖。修改内部名称时同步更新两份翻译中的 Mod 名称键与描述键。当前作者为模板占位名 Workbench。
-- 构建产物为 `dist/<内部名称>_<版本>.zip`。手动安装时将 ZIP 复制到目标游戏的 mods 目录，在游戏内启用并重启。
+每个 Mod 位于 `模组/<目录名>/`，目录名可用中文；`info.json` 的 `name` 是 Factorio 内部名称，只能使用英文字母、数字、下划线和短横线，并决定构建产物名。
+
+- 在 `模组/<目录名>/control.lua` 编写运行时命令和事件。修改后退出游戏并重新运行 `play <目录名>`。
+- 在 `模组/<目录名>/locale/zh-CN/` 和 `模组/<目录名>/locale/en/` 维护玩家可见文本。
+- 新增物品、配方、科技等原型时，在 `模组/<目录名>/data.lua` 中用 `data:extend` 注册，或从该文件加载拆分的原型文件；覆盖现有或其它 Mod 的原型时使用 `模组/<目录名>/data-final-fixes.lua`。
+- 在 `模组/<目录名>/info.json` 设置内部名称、标题、作者、版本和依赖。修改内部名称时同步更新两份翻译中的 Mod 名称键与描述键。当前作者为模板占位名「工作台」。
+- 新增 Mod 时，新建 `模组/<目录名>/` 并复制现有 Mod 的模板文件，按需修改名称、描述、语言文件和状态命令，再更新本文件的 Mod 列表。目录名可随时重命名，不影响打包结果。
+- 构建产物为 `发布/<内部名称>_<版本>.zip`。手动安装时将 ZIP 复制到目标游戏的 mods 目录，在游戏内启用并重启。

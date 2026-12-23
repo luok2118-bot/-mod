@@ -10,32 +10,52 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parent
-SOURCE = ROOT / "mod"
-STATE = ROOT / ".factorio"
+MODS = ROOT / "模组"
+DIST = ROOT / "发布"
+STATE = ROOT / ".游戏状态"
 
 
-def metadata():
-    info = json.loads((SOURCE / "info.json").read_text(encoding="utf-8"))
+def metadata(source):
+    info = json.loads((source / "info.json").read_text(encoding="utf-8"))
     for field in ("name", "version", "title", "author", "factorio_version"):
         if not isinstance(info.get(field), str) or not info[field].strip():
-            raise ValueError(f"info.json 缺少有效字段 {field}")
+            raise ValueError(f"{source.name}/info.json 缺少有效字段 {field}")
     if not re.fullmatch(r"[A-Za-z0-9_-]+", info["name"]):
-        raise ValueError("工作台要求 Mod 名称仅使用英文字母、数字、下划线或短横线")
+        raise ValueError("工作台要求 Mod 内部名称仅使用英文字母、数字、下划线或短横线")
     if not re.fullmatch(r"\d+\.\d+\.\d+", info["version"], re.ASCII):
         raise ValueError("Mod 版本格式应为 x.y.z")
     return info
 
 
-def build(info):
+def sources():
+    if not MODS.is_dir():
+        raise ValueError("找不到模组目录")
+    found = [path for path in sorted(MODS.iterdir()) if path.is_dir() and (path / "info.json").is_file()]
+    if not found:
+        raise ValueError("模组目录下没有可用的 Mod")
+    return found
+
+
+def targets(name):
+    if not name:
+        return sources()
+    candidates = sources()
+    for source in candidates:
+        if source.name == name or metadata(source)["name"] == name:
+            return [source]
+    raise ValueError(f"找不到 Mod {name}。可用 Mod：{'、'.join(path.name for path in candidates)}")
+
+
+def build(source, info):
     stem = f"{info['name']}_{info['version']}"
-    output = ROOT / "dist" / f"{stem}.zip"
+    output = DIST / f"{stem}.zip"
     output.parent.mkdir(exist_ok=True)
     archive = output.with_suffix(f".{uuid4().hex}.tmp")
     try:
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as package:
-            for path in sorted(SOURCE.rglob("*")):
+            for path in sorted(source.rglob("*")):
                 if path.is_file():
-                    package.write(path, (Path(stem) / path.relative_to(SOURCE)).as_posix())
+                    package.write(path, (Path(stem) / path.relative_to(source)).as_posix())
         with zipfile.ZipFile(archive) as package:
             if package.testzip():
                 raise ValueError("压缩包 CRC 校验失败")
@@ -67,6 +87,22 @@ def executable():
     raise ValueError("找不到 Factorio。请将 FACTORIO_EXE 设为游戏可执行文件的完整路径。")
 
 
+def required_expansions(info):
+    names = set()
+    for dependency in info.get("dependencies", []):
+        if not isinstance(dependency, str):
+            continue
+        text = dependency.strip()
+        if text.startswith("?") or text.startswith("(?)"):
+            continue
+        parts = text.split()
+        if parts and parts[0] in ("quality", "elevated-rails", "space-age"):
+            names.add(parts[0])
+    if "space-age" in names:
+        names.update(("quality", "elevated-rails"))
+    return names
+
+
 def run_game(action, info, archive):
     game = executable()
     data = game.parents[2] / "data"
@@ -76,9 +112,11 @@ def run_game(action, info, archive):
     mods = STATE / "packages" / archive.stem
     mods.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(archive, mods / archive.name)
-    enabled = [{"name": name, "enabled": True} for name in ("base", info["name"])]
+    required = required_expansions(info)
+    enabled = [{"name": "base", "enabled": True}]
     for expansion in ("quality", "elevated-rails", "space-age"):
-        enabled.append({"name": expansion, "enabled": False})
+        enabled.append({"name": expansion, "enabled": expansion in required})
+    enabled.append({"name": info["name"], "enabled": True})
     (mods / "mod-list.json").write_text(json.dumps({"mods": enabled}), encoding="utf-8")
     config = STATE / "config.ini"
     if not config.exists():
@@ -98,16 +136,29 @@ def run_game(action, info, archive):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="异星工场 Mod 工作台")
-    parser.add_argument("action", choices=("check", "build", "smoke", "play"))
-    action = parser.parse_args().action
-    info = metadata()
-    if action == "check":
-        print(f"{info['name']} {info['version']} / Factorio {info['factorio_version']}")
+    parser = argparse.ArgumentParser(
+        description="异星工场 Mod 工作台",
+        epilog="操作：list 列出 Mod；check 检查元数据；build 打包；smoke 冒烟测试；play 试玩。",
+    )
+    parser.add_argument("action", choices=("list", "check", "build", "smoke", "play"), help="要执行的操作")
+    parser.add_argument("mod", nargs="?", help="Mod 目录名或内部名称；省略时对全部 Mod 执行")
+    args = parser.parse_args()
+    if args.action == "list":
+        for source in sources():
+            info = metadata(source)
+            print(f"{source.name}（{info['name']}） {info['version']}")
         return
-    archive = build(info)
-    if action != "build":
-        run_game(action, info, archive)
+    entries = [(source, metadata(source)) for source in targets(args.mod)]
+    if args.action == "check":
+        for source, info in entries:
+            print(f"{source.name}（{info['name']}） {info['version']} / Factorio {info['factorio_version']}")
+        return
+    if args.action == "play" and len(entries) > 1:
+        raise ValueError("试玩一次只能启动一个 Mod，请指定 Mod 名称：" + "、".join(source.name for source, _ in entries))
+    for source, info in entries:
+        archive = build(source, info)
+        if args.action != "build":
+            run_game(args.action, info, archive)
 
 
 if __name__ == "__main__":

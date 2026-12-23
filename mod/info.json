@@ -1,9 +1,0 @@
-{
-  "name": "factory-workbench",
-  "version": "0.1.0",
-  "title": "Factory Workbench",
-  "author": "Workbench",
-  "factorio_version": "2.0",
-  "dependencies": ["base >= 2.0.0"],
-  "description": "A minimal development mod with an in-game status command."
-}
