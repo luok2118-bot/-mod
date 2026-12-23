@@ -1,8 +1,8 @@
 local bay = require("bay")
 -- 三种机甲单位：复用原版 unit 的 AI 与寻路机制（unit group），由 control.lua 生成并指挥。
-local function mech_animation(filename, size, frames, rate)
-  return {
-    filename = "__pacific-rim__/graphics/entity/" .. filename,
+local function mech_animation(stem, size, frames, rate)
+  local base = {
+    filename = "__pacific-rim__/graphics/entity/" .. stem .. ".png",
     priority = "high",
     width = size,
     height = size,
@@ -13,6 +13,11 @@ local function mech_animation(filename, size, frames, rate)
     scale = bay.walk_scale,
     shift = {0, -0.32},
   }
+  -- 同一组方向、步幅和攻击时序，避免独立播放时灯位滑动。
+  local light = table.deepcopy(base)
+  light.filename = "__pacific-rim__/graphics/entity/" .. stem .. "-light.png"
+  light.draw_as_light = true
+  return {layers = {base, light}}
 end
 
 local function gun_attack(gun, magazine)
@@ -23,8 +28,8 @@ end
 
 local function mech(name, model, attack_frames, max_health, speed, attack, collision_half)
   -- 步态由移动距离推进，攻击按原武器的冷却时间播放一轮。
-  local run = mech_animation(model .. "-mech.png", bay.walk_size, bay.walk_frames, 1)
-  attack.animation = mech_animation(model .. "-attack.png", 192, attack_frames, attack_frames / attack.cooldown)
+  local run = mech_animation(model .. "-mech", bay.walk_size, bay.walk_frames, 1)
+  attack.animation = mech_animation(model .. "-attack", 192, attack_frames, attack_frames / attack.cooldown)
   return {
     type = "unit",
     name = name,
@@ -84,3 +89,10 @@ data:extend({
     0.4
   ),
 })
+
+-- 主体中部的独立状态灯允许逐台按血量调色，武器闪光仍跟随原生攻击帧。
+data:extend({{
+  type = "sprite", name = "pacific-rim-pilot-light",
+  filename = "__pacific-rim__/graphics/entity/pilot-light.png",
+  width = 96, height = 96, scale = bay.walk_scale,
+}})

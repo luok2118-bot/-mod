@@ -43,7 +43,7 @@ local function frame(fl, name, index, offset, scale, light)
       obj.x_scale, obj.y_scale = scale, scale
     end
   end
-  if light then obj.tint = {r = light, g = light, b = light, a = light} end
+  if light then obj.color = {r = light, g = light, b = light, a = light} end
 end
 
 local function clamp(t)
@@ -63,7 +63,11 @@ function hangar.update(fl)
     hangar.clear(fl)
     fl.phase, fl.visuals = phase, {}
   elseif fl.last_progress == p then
-    return
+    local intact = true
+    for _, obj in pairs(fl.visuals) do
+      if not obj.valid then intact = false break end
+    end
+    if intact then return end
   end
   fl.last_progress = p
   if phase == "blocked" then

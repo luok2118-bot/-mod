@@ -80,3 +80,27 @@ for _, model in ipairs({"gpt", "claude", "deepseek"}) do
     frame_count = bay.walk_frames, line_length = bay.walk_frames,
   }})
 end
+
+-- 从同一原型复制帧布局、偏移和缩放。发光层的亮度和帧号由运行时设置。
+local function light_animation(name, stem)
+  local animation = table.deepcopy(data.raw.animation["pacific-rim-" .. name])
+  animation.name = animation.name .. "-light"
+  animation.filename = graphics .. stem .. "-light.png"
+  data:extend({animation})
+end
+
+for _, phase in ipairs({"work", "gate", "blocked"}) do
+  light_animation(phase, "frontline-" .. phase)
+end
+for _, model in ipairs({"gpt", "claude", "deepseek"}) do
+  light_animation("exit-" .. model, model .. "-mech")
+end
+for _, stem in ipairs({"frontline-coils", "frontline-signal", "beam", "pool"}) do
+  local building = stem == "frontline-coils" or stem == "frontline-signal"
+  local size = building and 512 or 256
+  data:extend({{
+    type = "sprite", name = "pacific-rim-" .. stem .. "-light",
+    filename = graphics .. stem .. "-light.png",
+    width = size, height = size, scale = building and 0.3125 or 1,
+  }})
+end

@@ -2,6 +2,7 @@
 
 local hangar = require("hangar")
 local damage = require("damage")
+local lighting = require("lighting")
 local FRONTLINE_NAME = "pacific-rim-frontline"
 
 local TYPE_ORDER = {"gpt", "claude", "deepseek"}
@@ -81,6 +82,7 @@ local function remove_frontline(key)
   end
   hangar.clear(fl)
   damage.clear(fl)
+  lighting.clear(fl)
   if fl.core and fl.core.valid then
     local modules = fl.core.get_module_inventory()
     for _, stack in pairs(modules.get_contents()) do
@@ -357,6 +359,7 @@ local function deploy(fl, tick)
   local function rollback()
     for key in pairs(members) do
       damage.clear(storage.robots[key])
+      lighting.clear(storage.robots[key])
       storage.robots[key].entity.destroy()
       storage.robots[key] = nil
     end
@@ -438,9 +441,11 @@ local function process_robots(tick)
     local entity = robot.entity
     if not (entity and entity.valid) then
       damage.clear(robot)
+      lighting.clear(robot)
       removed[#removed + 1] = key
     else
       damage.update(robot, robot.type)
+      lighting.robot(robot, tick)
       -- 类似重炮/雷达：机甲移动时周期性揭开周围地图
       if tick >= robot.next_vision then
         local pos = entity.position
@@ -501,6 +506,7 @@ script.on_configuration_changed(function()
   for _, fl in pairs(storage.frontlines) do
     hangar.clear(fl)
     damage.clear(fl)
+    lighting.clear(fl)
     if fl.gathered then
       fl.gathered, fl.incoming, fl.priority = nil, nil, nil
       fl.state, fl.retry_at = "gathering", 0
@@ -518,6 +524,7 @@ script.on_configuration_changed(function()
   storage.pending_launches, storage.plants, storage.crafting_events = nil, nil, nil
   for key, robot in pairs(storage.robots) do
     damage.clear(robot)
+    lighting.clear(robot)
     local entity = robot.entity
     if entity.valid and robot.state ~= "in_squad" then
       if robot.state == "attacking" or robot.idle_mode == "spawner" then
@@ -548,7 +555,10 @@ end
 
 local function handle_removed(event)
   local robot = storage.robots[event.entity.unit_number]
-  if robot then damage.clear(robot) end
+  if robot then
+    damage.clear(robot)
+    lighting.clear(robot)
+  end
   if event.entity.name == FRONTLINE_NAME then remove_frontline(event.entity.unit_number) end
 end
 
@@ -643,6 +653,7 @@ script.on_event(defines.events.on_tick, function(event)
         advance_frontline(fl, tick)
         damage.update(fl, "frontline")
         hangar.update(fl)
+        lighting.frontline(fl, tick)
       else
         remove_frontline(key)
       end
@@ -653,7 +664,10 @@ script.on_event(defines.events.on_tick, function(event)
     end
   elseif tick % 3 == 0 then
     for _, fl in pairs(storage.frontlines) do
-      if fl.batch and fl.entity.valid then hangar.update(fl) end
+      if fl.batch and fl.entity.valid then
+        hangar.update(fl)
+        lighting.frontline(fl, tick)
+      end
     end
   end
   if tick % 30 == 0 then
