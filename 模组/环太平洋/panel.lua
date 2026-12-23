@@ -1,3 +1,4 @@
+local upgrades = require("upgrades")
 -- 面板附着在原版容器右侧。每位玩家保留独立的视图和控件引用。
 local records = require("records")
 local panel = {}
@@ -84,6 +85,8 @@ function panel.build(player, key)
   local actions = row(orders)
   view.count = label(actions, "", 194, gold)
   button(actions, tr("modules"), "pr-modules", key, "modules", 212)
+  view.research = label(root, "", 404, muted, "pr-research")
+  view.research.tooltip = tr("research-hint")
   local report = section(root)
   local head = row(report)
   view.title = label(head, "", 252, gold, "pr-report-title")
@@ -130,6 +133,8 @@ function panel.refresh(view, fl, counts)
     r.batch.caption = fl.batch and tostring(current[item] or 0) or "—"
   end
   view.count.caption = tr("squad", total)
+  local weapon, chassis = upgrades.levels(fl.entity.force)
+  view.research.caption = tr("research", weapon, chassis)
   local book = records.book(fl, view.global)
   view.title.caption = tr(view.global and "force" or "local")
   view.scope.caption = tr(view.global and "show-local" or "show-force")

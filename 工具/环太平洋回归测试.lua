@@ -93,6 +93,45 @@ assert(data.raw.gun["rocket-launcher"].attack_parameters.cooldown == 60)
 assert(data.raw.unit["medium-biter"].attack_parameters.cooldown == 35)
 print("通过：18 个音效文件、并发限制、武器与动画同步、原版武器参数未改变")
 
+local upgrades = require("upgrades")
+local function research(force, weapon, chassis)
+  for i, branch in ipairs(upgrades.branches) do
+    for rank, id in ipairs(branch) do
+      local tech = assert(data.raw.technology[prefix .. id])
+      assert(tech.prerequisites[1] == (rank == 1 and "pacific-rim" or prefix .. branch[rank - 1]))
+      assert(tech.effects[1].type == "nothing" and tech.effects[1].effect_description)
+      force.technologies[tech.name] = {researched = rank <= (i == 1 and weapon or chassis)}
+    end
+  end
+end
+local team = {technologies = {}}
+for weapon = 0, 4 do
+  for chassis = 0, 4 do
+    research(team, weapon, chassis)
+    local w, c = upgrades.levels(team)
+    assert(w == weapon and c == chassis)
+    for _, model in ipairs(models) do
+      local unit = assert(data.raw.unit[upgrades.name(model, w, c)])
+      local base = data.raw.unit[upgrades.name(model, 0, 0)]
+      assert(unit.hidden == (w + c > 0))
+      assert(unit.corpse == base.corpse and unit.dying_explosion == base.dying_explosion)
+      local attack = unit.attack_parameters
+      assert(math.abs(attack.damage_modifier / base.attack_parameters.damage_modifier - 1 - 0.15 * math.ceil(w / 2)) < 0.001)
+      assert(math.abs(unit.movement_speed / base.movement_speed - 1 - 0.10 * math.floor(c / 2)) < 0.001)
+      assert(math.abs(unit.max_health - base.max_health * (1 + 0.15 * math.ceil(c / 2))) <= 0.51)
+      assert(unit.resistances[2].percent == base.resistances[2].percent + 5 * math.ceil(c / 2))
+      if w > 0 then
+        local prior = data.raw.unit[upgrades.name(model, w - 1, c)].attack_parameters
+        assert((attack.cooldown < prior.cooldown) == (w % 2 == 0))
+      end
+      for _, layer in ipairs(attack.animation.layers) do
+        assert(math.abs(layer.animation_speed * attack.cooldown - layer.frame_count) < 0.001)
+      end
+    end
+  end
+end
+print("通过：八项前置与升级效果、三机型共 75 种配置及攻击帧同步")
+
 local events = {}
 storage = {}
 defines = {
@@ -144,7 +183,7 @@ end
 local charts, dropped, units, capacity, uid = 0, 0, 0, 149, 100
 local friendly, enemy, truce = {}, {}, {}
 local force = {
-  index = 1,
+  index = 1, technologies = {},
   get_friend = function(other) return other == friendly end,
   get_cease_fire = function(other) return other == truce end,
   chart = function() charts = charts + 1 end,
@@ -235,6 +274,7 @@ fl.core.products_finished = 1
 tick(105)
 assert(fl.finished and fl.core.disabled_by_script and units == 0 and not next(storage.robots))
 capacity = 150
+research(force, 3, 2)
 tick(210)
 assert(units == 0 and fl.report.total.deployed == 0)
 tick(225)
@@ -242,9 +282,14 @@ assert(units == 150 and not fl.batch and scans == 0)
 assert(#cues == 2, "等待空间或重试时重复播放了舱门音效")
 local rare = 0
 for _, robot in pairs(storage.robots) do
+  assert(robot.entity.name == upgrades.name(robot.type, 3, 2))
   if robot.entity.quality == "rare" then rare = rare + 1 end
 end
 assert(rare == 1)
+research(force, 4, 4)
+assert(upgrades.levels({technologies = {}}) == 0)
+for _, robot in pairs(storage.robots) do assert(robot.entity.name == upgrades.name(robot.type, 3, 2)) end
+print("通过：重试采用所属阵营最新科技，保留品质，后续研究不替换在役机甲")
 assert(fl.report.total.deployed == 150 and fl.report.total.alive == 150)
 events.on_gui_opened{entity = front, player_index = 1}
 events.on_gui_click{player_index = 1, element = widgets["pr-scope"]}

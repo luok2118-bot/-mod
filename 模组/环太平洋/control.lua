@@ -1,3 +1,4 @@
+local upgrades = require("upgrades")
 -- 环太平洋 Mod 运行时逻辑：机甲生产、前线集结、派发进攻、视野揭开与自定义 GUI。
 
 local records = require("records")
@@ -12,11 +13,13 @@ local DEFAULT_CAPS = {gpt = 4, claude = 3, deepseek = 3}
 local MIN_CAP = 0
 local MAX_CAP = 50
 
-local UNIT_BY_TYPE = {
-  gpt = "pacific-rim-gpt-mech",
-  claude = "pacific-rim-claude-mech",
-  deepseek = "pacific-rim-deepseek-mech",
-}
+local function unit_names(force)
+  local weapon, chassis = upgrades.levels(force)
+  local names = {}
+  for _, kind in ipairs(TYPE_ORDER) do names[kind] = upgrades.name(kind, weapon, chassis) end
+  return names
+end
+
 local CORE_NAME = "pacific-rim-deployer"
 local RETRY_TICKS = 300
 local DISPATCH_RETRY_TICKS = 120
@@ -116,8 +119,8 @@ local function attack_command(target)
     distraction = DISTRACTION,
   }
 end
-local function spawn_mech(surface, position, force, type_key, quality, exit)
-  local unit_name = UNIT_BY_TYPE[type_key]
+local function spawn_mech(surface, position, force, type_key, quality, exit, names)
+  local unit_name = names[type_key]
   if not unit_name then
     return nil
   end
@@ -323,6 +326,7 @@ end
 local function deploy(fl, tick)
   local members = {}
   local entity = fl.entity
+  local names = unit_names(entity.force)
   local function rollback()
     for key in pairs(members) do
       damage.clear(storage.robots[key])
@@ -338,7 +342,7 @@ local function deploy(fl, tick)
   end
   local function place(stack, exit)
     local kind = stack.name:sub(#"pacific-rim-" + 1)
-    local unit = spawn_mech(entity.surface, entity.position, entity.force, kind, stack.quality, exit)
+    local unit = spawn_mech(entity.surface, entity.position, entity.force, kind, stack.quality, exit, names)
     if not unit then
       rollback()
       return false
@@ -723,7 +727,8 @@ commands.add_command("pacific-rim-spawn", {"pacific-rim.command-spawn-help"}, fu
     player.print({"pacific-rim.spawn-admin-only"})
     return
   end
-  if not type_key or not UNIT_BY_TYPE[type_key] then
+  local names = unit_names(player.force)
+  if not type_key or not names[type_key] then
     player.print({"pacific-rim.spawn-invalid-type", tostring(type_key or "")})
     return
   end
@@ -734,7 +739,7 @@ commands.add_command("pacific-rim-spawn", {"pacific-rim.command-spawn-help"}, fu
   local members = {}
   local spawned = 0
   for index = 1, count do
-    local unit = spawn_mech(player.surface, player.position, player.force, type_key)
+    local unit = spawn_mech(player.surface, player.position, player.force, type_key, nil, nil, names)
     if not unit then break end
     members[unit.unit_number] = true
     storage.robots[unit.unit_number].debug_spawn = true

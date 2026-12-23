@@ -60,3 +60,33 @@ data:extend({
     },
   },
 })
+
+-- 效果由部署时选择的机甲原型实现，避免改动同阵营玩家、炮塔和其他模组的武器。
+local upgrades = require("upgrades")
+local cost = {150, 250, 400, 600}
+local badges = {impact = "firearm-magazine", cycle = "submachine-gun", armor = "steel-plate", drive = "speed-module"}
+for branch_index, branch in ipairs(upgrades.branches) do
+  for rank, id in ipairs(branch) do
+    local name = "pacific-rim-" .. id
+    local main = branch_index == 1 and "tech-claude" or "tech"
+    local badge = badges[id:match("^%a+")]
+    local pre = {rank == 1 and "pacific-rim" or "pacific-rim-" .. branch[rank - 1]}
+    if rank == 3 then
+      pre[#pre + 1] = "pacific-rim-claude"
+      pre[#pre + 1] = "pacific-rim-deepseek"
+    end
+    local packs = {{"automation-science-pack", 1}, {"logistic-science-pack", 1},
+      {"military-science-pack", 1}, {"chemical-science-pack", 1}}
+    if rank >= 3 then packs[#packs + 1] = {"space-science-pack", 1} end
+    data:extend({{
+      type = "technology", name = name, prerequisites = pre,
+      icons = {
+        {icon = "__pacific-rim__/graphics/icons/" .. main .. ".png", icon_size = 256},
+        {icon = "__base__/graphics/icons/" .. badge .. ".png", icon_size = 64, scale = 0.92, shift = {32, 32}},
+      },
+      unit = {count = cost[rank], time = 30, ingredients = packs},
+      effects = {{type = "nothing", effect_description = {"pacific-rim.bonus-" .. id}}},
+      localised_description = {"pacific-rim.upgrade-description", {"pacific-rim.bonus-" .. id}},
+    }})
+  end
+end

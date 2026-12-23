@@ -1,3 +1,4 @@
+local upgrades = require("upgrades")
 local sounds = require("prototypes.sounds")
 local balance = require("prototypes.balance")
 local bay = require("bay")
@@ -28,8 +29,10 @@ local function gun_attack(gun, magazine)
   return attack
 end
 
-local function mech(name, model, attack_frames, attack, collision_half)
-  local stats = balance[model]
+local function mech(model, attack_frames, attack, collision_half, weapon, chassis)
+  local name = upgrades.name(model, weapon, chassis)
+  local stats = upgrades.stats(model, balance[model], weapon, chassis)
+  local variant = weapon + chassis > 0
   attack.range, attack.cooldown = stats.range, stats.cooldown
   attack.damage_modifier = (attack.damage_modifier or 1) * stats.damage
   attack.sound, attack.cyclic_sound = sounds.attack[model], nil
@@ -39,6 +42,8 @@ local function mech(name, model, attack_frames, attack, collision_half)
   return {
     type = "unit",
     name = name,
+    hidden = variant,
+    localised_name = variant and {"pacific-rim.unit-rank", {"entity-name." .. upgrades.name(model, 0, 0)}, weapon, chassis} or nil,
     icon = "__pacific-rim__/graphics/icons/" .. model .. ".png",
     icon_size = 64,
     flags = {"placeable-player", "player-creation", "not-flammable"},
@@ -69,32 +74,16 @@ local function mech(name, model, attack_frames, attack, collision_half)
   }
 end
 
-data:extend({
-  -- GPT：近战，高血量
-  mech(
-    "pacific-rim-gpt-mech",
-    "gpt",
-    12,
-    table.deepcopy(data.raw.unit["medium-biter"].attack_parameters),
-    0.5
-  ),
-  -- CLAUDE：机枪，中距离持续输出
-  mech(
-    "pacific-rim-claude-mech",
-    "claude",
-    6,
-    gun_attack("submachine-gun", "firearm-magazine"),
-    0.4
-  ),
-  -- DEEPSEEK：导弹，远程高伤害
-  mech(
-    "pacific-rim-deepseek-mech",
-    "deepseek",
-    16,
-    gun_attack("rocket-launcher", "rocket"),
-    0.4
-  ),
-})
+-- 共用碰撞、残骸、贴图和声音。保留原版编号，使旧存档中的实体不需要重建。
+for weapon = 0, #upgrades.branches[1] do
+  for chassis = 0, #upgrades.branches[2] do
+    data:extend({
+      mech("gpt", 12, table.deepcopy(data.raw.unit["medium-biter"].attack_parameters), 0.5, weapon, chassis),
+      mech("claude", 6, gun_attack("submachine-gun", "firearm-magazine"), 0.4, weapon, chassis),
+      mech("deepseek", 16, gun_attack("rocket-launcher", "rocket"), 0.4, weapon, chassis),
+    })
+  end
+end
 
 -- 主体中部的独立状态灯允许逐台按血量调色，武器闪光仍跟随原生攻击帧。
 data:extend({{
