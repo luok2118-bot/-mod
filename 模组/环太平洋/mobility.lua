@@ -18,7 +18,9 @@ end
 
 local function cancel(robot)
   local nav = robot.nav
-  if nav and nav.request then storage.paths[nav.request] = nil end
+  if nav and nav.request and storage.paths[nav.request] == robot.entity.unit_number then
+    storage.paths[nav.request] = nil
+  end
   robot.nav = nil
   storage.moving[robot.entity.unit_number] = nil
 end
@@ -41,6 +43,27 @@ end
 function mobility.remove(key, robot)
   storage.moving[key] = nil
   if robot.nav and robot.nav.request then storage.paths[robot.nav.request] = nil end
+end
+
+-- 引擎丢掉命令时，脚本里的 nav 仍可能显示正在攻击。让正常编队或遭遇战逻辑补发，
+-- 不直接命令全队冲锋。等待编队、待命和正常寻路退避均不受影响。
+function mobility.audit(robot, tick)
+  local nav = robot.nav
+  if not nav or nav.retry or nav.failed or tick < (robot.check_at or 0) then return end
+  robot.check_at = tick + 120
+  local e = robot.entity
+  if nav.request then
+    if storage.paths[nav.request] == e.unit_number and tick - nav.progress < 600 then return end
+  elseif nav.goal or nav.attack then
+    local ai = e.commandable
+    if ai.has_command ~= false then
+      local cmd = ai.command
+      if not cmd or (cmd.type ~= defines.command.stop and cmd.type ~= defines.command.wander) then return end
+    end
+  else
+    return
+  end
+  cancel(robot)
 end
 
 -- 行走帧由引擎按距离推进。限速曲线用同样的里程，受阻时不会原地计步。

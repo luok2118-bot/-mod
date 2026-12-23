@@ -63,14 +63,20 @@ local function reset(n)
       storage.squads[i] = squad
     end
     local command = {set_command = function() orders = orders + 1 end}
-    local entity = {prototype = {}, name = "pacific-rim-gpt-mech", position = pos, valid = true, force = force, surface = surface, unit_number = i,
+    local model = j < 4 and "gpt" or j < 7 and "claude" or "deepseek"
+    local entity = {prototype = {}, name = "pacific-rim-" .. model .. "-mech", position = pos, valid = true, force = force, surface = surface, unit_number = i,
       health = 100, max_health = 100, commandable = command}
-    storage.robots[i] = {entity = entity, type = j < 4 and "gpt" or j < 7 and "claude" or "deepseek",
+    storage.robots[i] = {entity = entity, type = model,
       next_vision = game.tick + (i % 4) * 15, last_vision_tick = game.tick, state = "in_squad"}
     squad.members[i] = true
   end
   -- 直接从旧版小队记录恢复，覆盖版本升级时重建轮转表的路径。
   events.change()
+  -- 升级会清除旧档中异常的等待时间。灯光基准需隔离索敌，索敌场景会自行解开。
+  for _, team in pairs(storage.squads) do
+    assert(team.retry_at <= game.tick)
+    team.retry_at = game.tick + 99999
+  end
   orders = 0
   assert(n == 0 or storage.reports[1].total.alive == n)
 end

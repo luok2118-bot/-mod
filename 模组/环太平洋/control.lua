@@ -2,6 +2,7 @@ local upgrades = require("upgrades")
 -- 环太平洋 Mod 运行时逻辑：机甲生产、前线集结、派发进攻、视野揭开与自定义 GUI。
 
 local records = require("records")
+local recovery = require("recovery")
 local panel = require("panel")
 local hangar = require("hangar")
 local damage = require("damage")
@@ -211,7 +212,7 @@ local function form_squad(members, zone, target, tick)
     local robot = storage.robots[key]
     mobility.stop(robot, true)
     robot.group, robot.squad_key = nil, first
-    robot.state = "in_squad"
+    robot.state, robot.zone = "in_squad", zone
     robot.frontline, robot.idle_mode, robot.target_spawner = nil, nil, nil
   end
   storage.squads[first] = squad
@@ -222,7 +223,7 @@ local function form_squad(members, zone, target, tick)
   else
     targeting.request(first, squad, tick)
   end
-  return true
+  return squad
 end
 
 -- 每队只用领队探图。静止、待命或同一区块内移动时均不刷新。
@@ -359,10 +360,12 @@ local function deploy(fl, tick)
     end
     members[unit.unit_number] = true
   end
-  if form_squad(members, fl.zone, fl.contact, tick) then
+  local squad = form_squad(members, fl.zone, fl.contact, tick)
+  if squad then
     for key in pairs(members) do
       records.deploy(storage.robots[key], fl)
     end
+    squad.report = fl.report
     fl.contact = nil
     return true
   end
@@ -447,6 +450,7 @@ local function process_robots(tick)
       cadence.remove("robots", key)
     elseif not sleeping or not robot.sleeping or tick >= (robot.next_observe or 0)
       or tick >= (robot.next_visual or 0) then
+      if not sleeping and robot.nav then mobility.audit(robot, tick) end
       -- 休眠时每秒复查一次观察距离。唤醒或受损不必等待这一秒。
       if sleeping then robot.next_observe = tick + 60 end
       local pos = entity.position
@@ -488,15 +492,11 @@ local function scan_surfaces()
     for _, entity in pairs(surface.find_entities_filtered{name = FRONTLINE_NAME}) do
       register_frontline(entity)
     end
+    recovery.scan(surface)
   end
 end
 
-script.on_init(function()
-  init_storage()
-  scan_surfaces()
-end)
-
-script.on_configuration_changed(function()
+local function rebuild()
   init_storage()
   scan_surfaces()
   for index in pairs(storage.open_guis) do close_frontline_gui(index) end
@@ -506,10 +506,10 @@ script.on_configuration_changed(function()
   for _, fl in pairs(storage.frontlines) do
     if fl.entity.valid then
       fl.zone = fl.zone or sectors.new(fl.entity)
-      fl.zone.blacklist = fl.spawner_blacklist or fl.zone.blacklist
+      fl.zone.blacklist = fl.spawner_blacklist or fl.zone.blacklist or {}
       fl.zone.map, fl.zone.quiet, fl.searching, fl.contact = nil, nil, nil, nil
-      if fl.report then homes[fl.report] = fl.zone end
-      if fl.spawner_blacklist then homes[fl.spawner_blacklist] = fl.zone end
+      homes[fl.zone], homes[fl.zone.blacklist] = fl, fl
+      if fl.report then homes[fl.report] = fl end
       fl.spawner_blacklist = nil
     end
     hangar.clear(fl)
@@ -540,79 +540,43 @@ script.on_configuration_changed(function()
     end
   end
   storage.pending_launches, storage.plants, storage.crafting_events = nil, nil, nil
-  local assigned, detached = {}, {}
-  local function home(robot)
-    local zone = homes[robot.report]
-    if zone then return zone end
-    -- 无法追溯建造来源的旧小队沿用旧版全图模式，同一地表与阵营共用待命信号。
-    local e = robot.entity
-    local id = e.force.index .. "/" .. e.surface.index
-    detached[id] = detached[id] or sectors.new(e, #sectors.radii)
-    return detached[id]
+  recovery.reconcile(homes)
+  records.recount()
+  for key, robot in pairs(storage.robots) do
+    cadence.track("robots", key, robot)
+    robot.next_visual, robot.detail, robot.sleeping, robot.next_observe = nil, nil, nil, nil
+    robot.next_vision, robot.last_vision_tick, robot.last_vision_pos, robot.enlisted = nil, nil, nil, nil
+    robot.bypass_until, robot.check_at = nil, nil
+    mobility.stop(robot, true)
   end
   for key, squad in pairs(storage.squads) do
-    cadence.track("squads", key, squad)
-    squad.formation = nil
+    local zone = squad.zone
+    zone.blacklist, zone.revision = zone.blacklist or {}, zone.revision or 1
+    zone.quiet, zone.map, zone.watch_at, zone.renew, zone.intruders = nil, nil, nil, nil, nil
+    if zone.alert and (not zone.alert.valid or zone.alert.surface.index ~= zone.surface) then
+      zone.alert, zone.alert_until = nil, nil
+    end
+    squad.formation, squad.group, squad.leader = nil, nil, nil
     encounter.reset(squad)
-    squad.group, squad.leader = nil, nil
-    squad.searching, squad.next_audit = nil, nil
-    squad.blacklist = squad.blacklist or {}
-    squad.retry_at = squad.retry_at or 0
-    squad.claim, squad.owner = nil, nil
-    for member in pairs(squad.members) do
-      local robot = storage.robots[member]
-      if robot and robot.entity.valid then
-        assigned[member], robot.squad_key = true, key
-        squad.zone = squad.zone or homes[squad.blacklist] or home(robot)
-      end
-    end
-    if not squad.zone or not select_leader(squad) then
-      cadence.remove("squads", key)
+    squad.searching, squad.sleeping, squad.next_audit, squad.intercept_at = nil, nil, nil, nil
+    squad.claim, squad.owner, squad.retry_at = nil, nil, game.tick
+    squad.blacklist, squad.revision = zone.blacklist, zone.revision
+    select_leader(squad)
+    cadence.track("squads", key, squad)
+    -- 先重建全队和目标名额。下一轮调度自动发出新指令，不沿用旧路径或索敌队列。
+    local target, leader = squad.target, squad.leader
+    if target and target.valid and target.surface == leader.surface
+      and sectors.accept(zone, leader.force, target, game.tick, is_hostile) then
+      sectors.claim(squad, target)
+      squad.progress_tick, squad.last_dist, squad.last_health = game.tick, nil, target.health
     else
-      local zone = squad.zone
-      zone.quiet, zone.map, zone.watch_at = nil, nil, nil
-      squad.blacklist, squad.revision = zone.blacklist, zone.revision
-      if squad.target then
-        if sectors.accept(zone, squad.leader.force, squad.target, game.tick, is_hostile) then
-          sectors.claim(squad, squad.target)
-          squad.progress_tick, squad.last_dist, squad.last_health = game.tick, nil, squad.target.health
-        else
-          squad.target = nil
-          squad.retry_at = 0
-        end
-      end
+      squad.target = nil
     end
   end
-  for key, robot in pairs(storage.robots) do
-    damage.clear(robot)
-    lighting.clear(robot)
-    local entity = robot.entity
-    cadence.track("robots", key, robot)
-    robot.next_visual, robot.detail = nil, nil
-    robot.next_vision, robot.last_vision_tick, robot.last_vision_pos, robot.enlisted = nil, nil, nil, nil
-    if entity.valid then mobility.stop(robot, true) end
-    if entity.valid and (assigned[key] or robot.state == "in_squad" or robot.state == "attacking" or robot.idle_mode == "spawner") then
-      records.deploy(robot)
-    end
-    if entity.valid and not assigned[key] then
-      -- 部分旧存档保留了在队标记，但小队记录已丢失，重新组队而不复制机甲。
-      if storage.squads[key] then
-        -- 队伍用首台机甲编号做索引，补回它时不能覆盖原队的其余成员。
-        storage.squads[key].members[key], robot.squad_key = true, key
-      elseif robot.state == "in_squad" or robot.state == "attacking" or robot.idle_mode == "spawner" then
-        form_squad({[key] = true}, home(robot), robot.target_spawner, game.tick)
-      else
-        local stack = {name = "pacific-rim-" .. robot.type, count = 1, quality = entity.quality.name}
-        local fl = storage.frontlines[robot.frontline]
-        if not (fl and fl.entity.valid and fl.entity.insert(stack) == 1) then
-          entity.surface.spill_item_stack{position = entity.position, stack = stack, enable_looted = true}
-        end
-        entity.destroy()
-        cadence.remove("robots", key)
-      end
-    end
-  end
-end)
+end
+
+script.on_init(rebuild)
+script.on_configuration_changed(rebuild)
 
 local function on_event(event_name, handler)
   local event_id = defines.events[event_name]
@@ -677,12 +641,8 @@ end)
 
 -- 只订阅本模组单位，避免为整张地图上的每次伤害执行 Lua。
 local filters = {{filter = "name", name = FRONTLINE_NAME}}
-for _, model in ipairs(TYPE_ORDER) do
-  for w = 0, #upgrades.branches[1] do
-    for c = 0, #upgrades.branches[2] do
-      filters[#filters + 1] = {filter = "name", name = upgrades.name(model, w, c)}
-    end
-  end
+for _, name in ipairs(recovery.names) do
+  filters[#filters + 1] = {filter = "name", name = name}
 end
 script.on_event(defines.events.on_entity_damaged, function(event)
   local entity, cause = event.entity, event.cause

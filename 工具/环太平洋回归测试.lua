@@ -473,10 +473,10 @@ squad.members[orphan], squad.members[key] = nil, nil
 storage.robots[orphan].next_vision = nil
 events.change()
 events.change()
-assert(storage.squads[orphan].members[orphan] and units == 150)
+assert(storage.robots[orphan].squad_key == key and squad.members[orphan] and units == 150)
 assert(storage.squads[key] == squad and squad.members[key])
 run(5881, 5895)
-assert(storage.squads[orphan].target == near)
+assert(squad.target == near and not storage.squads[orphan], "名单缺失的队员应回到原队")
 print("通过：友军过滤、近距索敌、远距回退、超时换巢、等待重试和小队恢复")
 
 fl.core.valid = false

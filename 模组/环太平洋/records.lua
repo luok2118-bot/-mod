@@ -40,6 +40,38 @@ function records.deploy(robot, fl)
   change(robot, "alive", 1)
 end
 
+-- 恢复现役机甲不算新出击。按实体重建在役数，保留历史击杀、损失和已移除的出击记录。
+function records.recount()
+  local books = {}
+  local function include(book)
+    if not book or books[book] then return end
+    books[book] = true
+    for _, row in pairs(book) do row.alive = 0 end
+  end
+  for _, book in pairs(storage.reports) do include(book) end
+  for _, fl in pairs(storage.frontlines) do include(fl.report) end
+  for _, robot in pairs(storage.robots) do
+    if robot.debug_spawn then
+      robot.report_force, robot.report = nil, nil
+    else
+      robot.report_force = robot.entity.force.index
+      include(records.book(robot, true))
+      include(robot.report)
+      change(robot, "alive", 1)
+    end
+  end
+  for book in pairs(books) do
+    local total = 0
+    for _, model in ipairs({"gpt", "claude", "deepseek"}) do
+      local row = book[model]
+      row.deployed = math.max(row.deployed, row.alive + row.lost)
+      total = total + row.deployed
+    end
+    book.total.deployed = total
+    book.total.revision = (book.total.revision or 0) + 1
+  end
+end
+
 function records.retire(robot, died)
   if not robot.report_force then return end
   change(robot, "alive", -1)
