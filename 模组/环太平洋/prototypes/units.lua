@@ -27,7 +27,7 @@ local function mech(model, attack, collision_half, weapon, chassis)
     type = "unit",
     name = name,
     hidden = variant,
-    localised_name = variant and {"pacific-rim.unit-rank", {"entity-name." .. upgrades.name(model, 0, 0)}, weapon, chassis} or nil,
+    localised_name = variant and {"pacific-rim.unit-rank", {"entity-name." .. upgrades.name(model, 0, 0)}, tostring(weapon), tostring(chassis)} or nil,
     icon = "__pacific-rim__/graphics/icons/" .. model .. ".png",
     icon_size = 64,
     flags = {"placeable-player", "player-creation", "not-flammable", "not-repairable"},
