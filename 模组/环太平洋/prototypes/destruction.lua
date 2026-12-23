@@ -3,8 +3,8 @@ local sounds = require("prototypes.sounds")
 local graphics = "__pacific-rim__/graphics/entity/"
 
 local mech = {
-  wreck_size = 160, wreck_scale = 0.375,
-  frame_size = 256, frames = 40, scale = 0.375, center_y = 156, light_size = 5,
+  wreck_size = 160, wreck_scale = 0.75,
+  frame_size = 256, frames = 40, scale = 0.75, center_y = 156, light_size = 8,
 }
 local frontline = {
   wreck_size = 512, wreck_scale = 0.3125,

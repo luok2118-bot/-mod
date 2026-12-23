@@ -1,11 +1,11 @@
 -- 在仓库根目录执行 lua 工具/环太平洋压力测试.lua。使用真实 control.lua 和模拟引擎。
--- 可将本脚本复制到 0.5.1 的工具目录做对照。只对操作数、正确性断言，不以机器耗时判定通过。
+-- 只对操作数、正确性断言，不以机器耗时判定通过。
 package.path = "模组/环太平洋/?.lua;" .. package.path
 local events = {}
 defines = {
   events = setmetatable({}, {__index = function(_, k) return k end}),
-  command = {attack = 1, stop = 2}, group_state = {attacking_target = 2, attacking_distraction = 3},
-  distraction = {by_anything = 1}, inventory = {chest = 1}, build_check_type = {script = 1},
+  command = {attack = 1, stop = 2, go_to_location = 3}, group_state = {attacking_target = 2, attacking_distraction = 3},
+  distraction = {by_anything = 1, none = 0}, inventory = {chest = 1}, build_check_type = {script = 1},
 }
 commands = {add_command = function() end}
 script = {
@@ -13,7 +13,7 @@ script = {
   on_init = function(fn) events.init = fn end,
   on_configuration_changed = function(fn) events.change = fn end,
 }
-local creates, writes, live, charts, scans, visits, audits
+local creates, writes, live, charts, scans, visits, orders
 local function draw(t)
   live, creates = live + 1, creates + 1
   t.valid, t.color = true, t.color or t.tint or {a = 1}
@@ -30,13 +30,15 @@ local force = {
 }
 local nests, enemy = {}, {}
 local surface = {valid = true, index = 1, darkness = 0}
+local paths = 0
+surface.request_path = function(request) paths = paths + 1 return paths end
 surface.find_entities_filtered = function(filter)
   if filter.name or filter.radius then return {} end
   scans = scans + 1
   return nests
 end
 local player = {surface = surface, position = {x = 0, y = 0}}
-game = {surfaces = {surface}, connected_players = {player}, tick = 0}
+game = {forces = {force, enemy}, surfaces = {surface}, connected_players = {player}, tick = 0}
 require("control")
 local updated = events.on_post_entity_died ~= nil
 local function tick()
@@ -45,7 +47,7 @@ local function tick()
 end
 local function reset(n)
   storage = {}
-  creates, writes, live, charts, scans, visits, audits = 0, 0, 0, 0, 0, 0, 0
+  creates, writes, live, charts, scans, visits, orders = 0, 0, 0, 0, 0, 0, 0
   surface.darkness, nests = 0, {}
   game.tick = game.tick + 600 - game.tick % 600
   events.init()
@@ -59,13 +61,8 @@ local function reset(n)
       squad = {members = {}, group = group, blacklist = {}, retry_at = game.tick + 99999}
       storage.squads[i] = squad
     end
-    local group = squad.group
-    local command = setmetatable({}, {__index = function(_, key)
-      assert(key == "parent_group")
-      audits = audits + 1
-      return group
-    end})
-    local entity = {position = pos, valid = true, force = force, surface = surface, unit_number = i,
+    local command = {set_command = function() orders = orders + 1 end}
+    local entity = {prototype = {}, name = "pacific-rim-gpt-mech", position = pos, valid = true, force = force, surface = surface, unit_number = i,
       health = 100, max_health = 100, commandable = command}
     storage.robots[i] = {entity = entity, type = j < 4 and "gpt" or j < 7 and "claude" or "deepseek",
       next_vision = game.tick + (i % 4) * 15, last_vision_tick = game.tick, state = "in_squad"}
@@ -73,14 +70,15 @@ local function reset(n)
   end
   -- 直接从旧版小队记录恢复，覆盖版本升级时重建轮转表的路径。
   events.change()
+  orders = 0
   assert(n == 0 or storage.reports[1].total.alive == n)
 end
 
 local function lighting(n)
   reset(n)
   for _ = 1, 60 do tick() end
-  if updated then assert(audits == n) end
-  local day_audits = audits
+  if updated then assert(orders == 0) end
+  local day_orders = orders
   local peak = 0
   surface.darkness = 0.85
   for _ = 1, 60 do
@@ -101,8 +99,8 @@ local function lighting(n)
     end
     tick()
   end
-  print(("机甲 %d，白天每秒查队 %d 次，入夜单 tick 最多创建 %d 个，夜间灯光 %d 个，待机 / 持续受损每秒写入 %d / %d 次")
-    :format(n, day_audits, peak, night, idle, writes))
+  print(("机甲 %d，待机每秒重发指令 %d 次，入夜单 tick 最多创建 %d 个，夜间灯光 %d 个，待机 / 持续受损每秒写入 %d / %d 次")
+    :format(n, day_orders, peak, night, idle, writes))
   if updated then
     assert(peak <= math.ceil(n / 15) * 3 and night == 103 and idle < 400)
     assert(live == n + night and writes < 12 * n)
@@ -227,7 +225,7 @@ for i = 1, 3000 do
 end
 local function nearest(squad)
   local best, d
-  local p = squad.group.position
+  local p = squad.leader.position
   for _, target in ipairs(nests) do
     if target.valid and target.force == enemy and not squad.blacklist[target.unit_number]
       and (not storage.commitments or squad.target == target or ((storage.commitments[1] or {})[target.unit_number] or 0) < 3) then
@@ -238,7 +236,9 @@ local function nearest(squad)
   return best, d
 end
 for i, squad in pairs(storage.squads) do
-  squad.group.position = {x = (i * 67) % 7001 - 3500, y = (i * 131) % 6007 - 3000}
+  for id in pairs(squad.members) do
+    storage.robots[id].entity.position = {x = (i * 67) % 7001 - 3500, y = (i * 131) % 6007 - 3000}
+  end
   squad.retry_at = 0
   squad.blacklist[nearest(squad).unit_number] = game.tick + 1800
 end
@@ -249,7 +249,7 @@ for i = 1, 300 do nests[i].valid = false end
 for _ = 1, 240 do tick() end
 for _, squad in pairs(storage.squads) do
   local _, d = nearest(squad)
-  local p, t = squad.group.position, assert(squad.target)
+  local p, t = squad.leader.position, assert(squad.target)
   assert(t.valid and t.force == enemy and not squad.blacklist[t.unit_number])
   assert(d == (t.position.x - p.x)^2 + (t.position.y - p.y)^2)
 end
@@ -268,7 +268,7 @@ if storage.commitments then
   for _, squad in pairs(storage.squads) do squad.retry_at = 0 end
   for _ = 1, 3600 do tick() end
   for _, squad in pairs(storage.squads) do assert(squad.sleeping and not squad.target) end
-  assert(charts == 0 and scans <= 6 and local_queries < 30 and audits <= 39000)
-  print(("3000 台无目标待命 60 秒，成员检查 %d 次、近距查询 %d 次、全图查询 %d 次、探图 %d 次")
-    :format(audits, local_queries, scans, charts))
+  assert(charts == 0 and scans <= 6 and local_queries < 30 and orders == 0)
+  print(("3000 台无目标待命 60 秒，重发指令 %d 次、近距查询 %d 次、全图查询 %d 次、探图 %d 次")
+    :format(orders, local_queries, scans, charts))
 end

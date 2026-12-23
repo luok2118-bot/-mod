@@ -81,34 +81,34 @@ local function consider(job, entity, squad, tick, hostile)
   local dx, dy = job.pos.x - pos.x, job.pos.y - pos.y
   local d = dx * dx + dy * dy
   if job.dist and d >= job.dist then return end
-  if sectors.eligible(squad.zone, squad.group.force, entity, tick, hostile) then
+  if sectors.eligible(squad.zone, squad.leader.force, entity, tick, hostile) then
     job.best, job.dist = entity, d
   end
 end
 
 -- 同一前线的防守小队共享一秒的来袭单位列表。已锁定的移动目标不再重复分派。
 function targeting.intercept(squad, tick, hostile)
-  local zone, group = squad.zone, squad.group
+  local zone, leader = squad.zone, squad.leader
   if zone.mode ~= 1 then return end
   if tick >= (zone.watch_at or 0) then
     local enemies = {}
     for _, other in pairs(game.forces) do
-      if hostile(group.force, other) then enemies[#enemies + 1] = other end
+      if hostile(leader.force, other) then enemies[#enemies + 1] = other end
     end
-    zone.intruders = #enemies > 0 and group.surface.find_entities_filtered{
+    zone.intruders = #enemies > 0 and leader.surface.find_entities_filtered{
       type = {"unit", "spider-unit"}, force = enemies, position = zone.center, radius = RADIUS, limit = LOCAL_LIMIT,
     } or {}
     zone.watch_at = tick + 60
   end
   if #zone.intruders == 0 then return end
-  local job = {pos = group.position}
+  local job = {pos = leader.position}
   for _, entity in ipairs(zone.intruders) do consider(job, entity, squad, tick, hostile) end
   return job.best
 end
 
 local function nearby(job, squad, tick, hostile)
-  local group, zone = squad.group, squad.zone
-  job.pos = group.position
+  local leader, zone = squad.leader, squad.zone
+  job.pos = leader.position
   if zone.alert and tick <= zone.alert_until then
     consider(job, zone.alert, squad, tick, hostile)
     if job.best then return true end
@@ -116,7 +116,7 @@ local function nearby(job, squad, tick, hostile)
   job.best = targeting.intercept(squad, tick, hostile)
   if job.best then return true end
   if sectors.radii[zone.mode] ~= 0 then return false end
-  local candidates = group.surface.find_entities_filtered{
+  local candidates = leader.surface.find_entities_filtered{
     type = "unit-spawner", position = job.pos, radius = RADIUS, limit = LOCAL_LIMIT,
   }
   for _, entity in ipairs(candidates) do consider(job, entity, squad, tick, hostile) end
@@ -125,7 +125,7 @@ end
 
 local function search(job, squad, tick, budget, hostile)
   if not job.map then
-    local surface, zone = squad.group.surface, squad.zone
+    local surface, zone = squad.leader.surface, squad.zone
     local sid, r = surface.index, sectors.radii[zone.mode]
     local map = zone.map
     if r == 0 then map = storage.search.maps[sid] end
@@ -189,7 +189,7 @@ end
 
 local function finish(squad, target, tick, hostile, order)
   local zone = squad.zone
-  local ok = sectors.accept(zone, squad.group.force, target, tick, hostile)
+  local ok = sectors.accept(zone, squad.leader.force, target, tick, hostile)
   if ok then
     zone.quiet = nil
   elseif not target then
@@ -216,10 +216,10 @@ local function process(q, local_search, tick, hostile, order)
     local squad = storage.squads[job.key]
     if job.front then
       local fl = storage.frontlines[job.front]
-      if fl then squad = {front = fl, group = fl.entity, zone = fl.zone, searching = fl.searching} end
+      if fl then squad = {front = fl, leader = fl.entity, zone = fl.zone, searching = fl.searching} end
     end
-    local group = squad and squad.group
-    if group and group.valid and squad.searching and job.revision == squad.zone.revision then
+    local leader = squad and squad.leader
+    if leader and leader.valid and squad.searching and job.revision == squad.zone.revision then
       if tick < (squad.zone.quiet or 0) then
         if squad.front then squad.front.searching = nil
         else squad.searching, squad.sleeping = nil, true end

@@ -21,7 +21,7 @@ function hangar.lanes(batch)
     end
   end
   if #lanes > 1 then
-    lanes[1].x, lanes[2].x = -1.25, 1.25
+    lanes[1].x, lanes[2].x = -bay.spacing, bay.spacing
   end
   return lanes
 end
@@ -101,12 +101,14 @@ function hangar.update(fl)
       local start = 0.17 + (i - 1) * 0.16
       if q > start then
         local t = clamp((q - start) / (1 - start))
-        local x = lane.x * clamp((q - start) / 0.38)
-        local y = 0.32 + 2.46 * t
-        local size = 0.72 + 0.28 * t
+        local x = lane.x * t
+        local travel = 3.1 + bay.shift - 0.32
+        local y = 0.32 + travel * t
+        local size = 0.57 + 0.43 * t
+        local distance = t * math.sqrt(lane.x * lane.x + travel * travel)
         local model = lane.name:sub(#"pacific-rim-" + 1)
         local light = clamp((q - start) / 0.075)
-        frame(fl, "exit-" .. model, math.floor(t * 2 * bay.walk_frames) % bay.walk_frames, {x, y}, size, light)
+        frame(fl, "exit-" .. model, math.floor(distance * bay.walk_frames / (2 * bay.step)) % bay.walk_frames, {x, y}, size, light)
       end
     end
   end

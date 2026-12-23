@@ -31,14 +31,13 @@ local ATTACK_STUCK_TIMEOUT = 3600
 local BLACKLIST_TICKS = 1800
 local VISION_RADIUS = 24
 
-local DISTRACTION = defines.distraction
-  and (defines.distraction.by_anything or defines.distraction.by_enemy)
-
+local mobility = require("mobility")
+local encounter = require("encounter")
 
 local function init_storage()
   storage.frontlines = storage.frontlines or {}
   storage.robots = storage.robots or {}
-  storage.commitments = {}
+  storage.commitments, storage.paths, storage.moving = {}, {}, {}
   storage.debris = storage.debris or {}
   targeting.reset()
   cadence.reset()
@@ -117,13 +116,6 @@ local function remove_frontline(key)
   end
 end
 
-local function attack_command(target)
-  return {
-    type = defines.command.attack,
-    target = target,
-    distraction = DISTRACTION,
-  }
-end
 local function spawn_mech(entity, item, names)
   local unit = entity.surface.create_entity{name = names[item.kind], position = item.position,
     force = entity.force, quality = item.quality}
@@ -168,51 +160,96 @@ end
 
 -- ===== 周期处理 =====
 
+-- 以靠近队形中心的真实成员导航，避免引擎预测的集结点漂到厂房或河对岸。
+local function select_leader(squad)
+  local x, y, count = 0, 0, 0
+  for key in pairs(squad.members) do
+    local robot = storage.robots[key]
+    if not (robot and robot.entity.valid) then
+      squad.members[key] = nil
+    else
+      local p = robot.entity.position
+      x, y, count = x + p.x, y + p.y, count + 1
+    end
+  end
+  if count == 0 then return end
+  local center, nearest = {x = x/count, y = y/count}, math.huge
+  for key in pairs(squad.members) do
+    local unit = storage.robots[key].entity
+    local d = distance(center, unit.position)
+    if d < nearest then squad.leader, nearest = unit, d end
+  end
+  return squad.leader
+end
+
+local function halt(squad)
+  encounter.reset(squad)
+  for key in pairs(squad.members) do
+    local robot = storage.robots[key]
+    if robot and robot.entity.valid then mobility.stop(robot) end
+  end
+end
+
+local function march(squad, tick)
+  local target = squad.target
+  local center = distance(squad.leader.position, target.position)
+  local near = false
+  for key in pairs(squad.members) do
+    local robot = storage.robots[key]
+    if robot and robot.entity.valid then
+      -- 前排留出护卫距离，领先过多时缓行，落后者继续赶路，禁止回头找队友。
+      local d = distance(robot.entity.position, target.position)
+      local lead = center - d - (robot.type == "gpt" and 5 or 1)
+      local pace = math.max(0.5, math.min(1, 1 - lead * 0.08))
+      if mobility.pursue(robot, target, tick, pace) and robot.entity == squad.leader then
+        squad.progress_tick = tick
+      end
+      if robot.braced or d <= 32 then near = true end
+    end
+  end
+  return near
+end
+
 local function order_attack(squad, target, tick)
   sectors.claim(squad, target)
   squad.sleeping = nil
   squad.target = target
-  squad.last_dist = distance(squad.group.position, target.position)
+  squad.last_dist = distance(squad.leader.position, target.position)
   squad.last_health = target.health
   squad.progress_tick = tick
-  squad.group.set_command(attack_command(target))
+  march(squad, tick)
 end
 
 local function form_squad(members, zone, target, tick)
   local first = next(members)
-  local leader = storage.robots[first].entity
-  local group = leader.surface.create_unit_group{position = leader.position, force = leader.force}
-  if not group then return false end
-  local squad = {group = group, members = members, zone = zone, revision = zone.revision,
+  local squad = {members = members, zone = zone, revision = zone.revision,
     blacklist = zone.blacklist, retry_at = tick}
+  if not select_leader(squad) then return false end
   for key in pairs(members) do
     local robot = storage.robots[key]
-    group.add_member(robot.entity)
+    mobility.stop(robot, true)
     robot.group, robot.squad_key = nil, first
     robot.state = "in_squad"
-    robot.frontline = nil
-    robot.idle_mode = nil
-    robot.target_spawner = nil
+    robot.frontline, robot.idle_mode, robot.target_spawner = nil, nil, nil
   end
   storage.squads[first] = squad
   cadence.track("squads", first, squad)
   squad.next_audit = tick + 60
-  if sectors.accept(zone, group.force, target, tick, is_hostile) then
+  if sectors.accept(zone, squad.leader.force, target, tick, is_hostile) then
     order_attack(squad, target, tick)
   else
-    group.set_command{type = defines.command.stop}
     targeting.request(first, squad, tick)
   end
   return true
 end
 
--- 只用单位组中心探图。静止、待命或同一区块内移动时均不刷新。
+-- 每队只用领队探图。静止、待命或同一区块内移动时均不刷新。
 local function chart_squad(squad)
-  local group = squad.group
-  local p, r = group.position, VISION_RADIUS
+  local leader = squad.leader
+  local p, r = leader.position, VISION_RADIUS
   local x, y = math.floor(p.x / 32), math.floor(p.y / 32)
   if x == squad.chart_x and y == squad.chart_y then return end
-  local force, surface = group.force, group.surface
+  local force, surface = leader.force, leader.surface
   local id = force.index .. "/" .. surface.index .. "/" .. x .. "/" .. y
   if storage.vision[id] or pcall(force.chart, surface, {{p.x-r, p.y-r}, {p.x+r, p.y+r}}) then
     storage.vision[id] = true
@@ -221,62 +258,54 @@ local function chart_squad(squad)
 end
 
 local function update_squad(key, squad, tick)
-  local group = squad.group
-  local rebuilt = false
   local zone = squad.zone
   if squad.revision ~= zone.revision then
+    halt(squad)
     sectors.release(squad)
     squad.revision, squad.searching, squad.sleeping = zone.revision, nil, nil
     squad.retry_at, squad.target = 0, nil
-    if group and group.valid then group.set_command{type = defines.command.stop} end
   end
-  if not (group and group.valid) or tick >= (squad.next_audit or 0) then
+  if not (squad.leader and squad.leader.valid) or tick >= (squad.next_audit or 0) then
     squad.next_audit = tick + (squad.sleeping and 300 or 60)
-    for key in pairs(squad.members) do
-      local robot = storage.robots[key]
-      if not (robot and robot.entity.valid) then
-        squad.members[key] = nil
-      else
-        local unit = robot.entity
-        if not (group and group.valid) then
-          group = unit.surface.create_unit_group{position = unit.position, force = unit.force}
-          squad.group = group
-          rebuilt = true
-        end
-        if group and unit.commandable.parent_group ~= group then
-          group.add_member(unit)
-        end
-      end
-    end
+    if not select_leader(squad) then sectors.release(squad) return false end
   end
-  if not next(squad.members) then sectors.release(squad) return false end
-  if not (group and group.valid) then return true end
   if squad.searching then return true end
-  local target = squad.target
-  if target and target.valid and is_hostile(group.force, target.force)
-    and sectors.inside(zone, target.position) and (squad.claim or sectors.available(group.force, target)) then
+  local leader, target = squad.leader, squad.target
+  if target and not (target.valid and is_hostile(leader.force, target.force)
+    and sectors.inside(zone, target.position) and (squad.claim or sectors.available(leader.force, target))) then
+    sectors.release(squad)
+    squad.target, squad.retry_at = nil, 0
+  end
+  if squad.target or squad.battle then
     chart_squad(squad)
-    if zone.mode == 1 and target.type == "unit-spawner" and tick >= (squad.intercept_at or 0) then
+    local engaged = encounter.update(squad, tick, is_hostile)
+    -- 防御模式的战略目标也可能是移动单位，不能让它从追击边界外重新牵走全队。
+    if squad.target and squad.ignored and (squad.ignored[target.unit_number] or 0) > tick then
+      squad.blacklist[target.unit_number] = squad.ignored[target.unit_number]
+      sectors.release(squad)
+      squad.target, squad.retry_at = nil, 0
+    end
+    if engaged then return true end
+  end
+  if squad.target then
+    local remaining = distance(leader.position, target.position)
+    local near = march(squad, tick)
+    if not near and zone.mode == 1 and target.type == "unit-spawner" and tick >= (squad.intercept_at or 0) then
       squad.intercept_at = tick + 60
       local urgent = targeting.intercept(squad, tick, is_hostile)
       if urgent then order_attack(squad, urgent, tick) return true end
     end
-    if rebuilt or not (squad.last_dist and squad.last_health and squad.progress_tick) then
-      order_attack(squad, target, tick)
+    if not squad.last_dist or remaining < squad.last_dist - 0.5 then
+      squad.progress_tick, squad.last_dist = tick, remaining
     end
-    local remaining = distance(group.position, target.position)
-    if remaining < squad.last_dist - 0.5 then
-      squad.progress_tick = tick
-      squad.last_dist = remaining
-    end
-    if target.health < squad.last_health then squad.progress_tick = tick end
+    if not squad.last_health or target.health < squad.last_health then squad.progress_tick = tick end
     squad.last_health = target.health
     if tick - squad.progress_tick < ATTACK_STUCK_TIMEOUT then return true end
-    if target.unit_number then squad.blacklist[target.unit_number] = tick + BLACKLIST_TICKS end
-  elseif not target and not rebuilt and tick < squad.retry_at then
+    squad.blacklist[target.unit_number] = tick + BLACKLIST_TICKS
+  elseif not target and tick < squad.retry_at then
     return true
   end
-  if target or rebuilt then group.set_command{type = defines.command.stop} end
+  if target then halt(squad) end
   sectors.release(squad)
   squad.target = nil
   if tick < (zone.quiet or 0) then
@@ -429,6 +458,7 @@ local function process_robots(tick)
     local squad = storage.squads[robot.squad_key]
     local sleeping = squad and squad.sleeping
     if not (entity and entity.valid) then
+      mobility.remove(key, robot)
       records.retire(robot, false)
       damage.clear(robot)
       lighting.clear(robot)
@@ -540,6 +570,8 @@ script.on_configuration_changed(function()
   end
   for key, squad in pairs(storage.squads) do
     cadence.track("squads", key, squad)
+    encounter.reset(squad)
+    squad.group, squad.leader = nil, nil
     squad.searching, squad.next_audit = nil, nil
     squad.blacklist = squad.blacklist or {}
     squad.retry_at = squad.retry_at or 0
@@ -551,18 +583,18 @@ script.on_configuration_changed(function()
         squad.zone = squad.zone or homes[squad.blacklist] or home(robot)
       end
     end
-    if not squad.zone then
+    if not squad.zone or not select_leader(squad) then
       cadence.remove("squads", key)
     else
       local zone = squad.zone
       zone.quiet, zone.map, zone.watch_at = nil, nil, nil
       squad.blacklist, squad.revision = zone.blacklist, zone.revision
-      if squad.group and squad.group.valid and squad.target then
-        if sectors.accept(zone, squad.group.force, squad.target, game.tick, is_hostile) then
+      if squad.target then
+        if sectors.accept(zone, squad.leader.force, squad.target, game.tick, is_hostile) then
           sectors.claim(squad, squad.target)
+          squad.progress_tick, squad.last_dist, squad.last_health = game.tick, nil, squad.target.health
         else
           squad.target = nil
-          squad.group.set_command{type = defines.command.stop}
           squad.retry_at = 0
         end
       end
@@ -575,6 +607,7 @@ script.on_configuration_changed(function()
     cadence.track("robots", key, robot)
     robot.next_visual, robot.detail = nil, nil
     robot.next_vision, robot.last_vision_tick, robot.last_vision_pos, robot.enlisted = nil, nil, nil, nil
+    if entity.valid then mobility.stop(robot, true) end
     if entity.valid and (assigned[key] or robot.state == "in_squad" or robot.state == "attacking" or robot.idle_mode == "spawner") then
       records.deploy(robot)
     end
@@ -612,6 +645,7 @@ end
 local function handle_removed(event, died)
   local robot = storage.robots[event.entity.unit_number]
   if robot then
+    mobility.remove(event.entity.unit_number, robot)
     local squad = storage.squads[robot.squad_key]
     if squad then
       squad.members[event.entity.unit_number] = nil
@@ -653,7 +687,7 @@ on_event("on_forces_merging", function(event)
     if squad.owner == event.source.index then
       sectors.release(squad)
       squad.target, squad.retry_at = nil, 0
-      if squad.group and squad.group.valid then squad.group.set_command{type = defines.command.stop} end
+      halt(squad)
     end
   end
 end)
@@ -679,10 +713,13 @@ script.on_event(defines.events.on_entity_damaged, function(event)
     squad.retry_at, squad.next_audit, zone.quiet = 0, 0, nil
   end
   if cause and cause.valid and is_hostile(entity.force, cause.force) then
-    sectors.alarm(zone, cause, event.tick)
+    if squad then encounter.hit(squad, robot, cause, event.tick, is_hostile) end
+    if not squad or not squad.battle then sectors.alarm(zone, cause, event.tick) end
   end
 end, filters)
 
+on_event("on_script_path_request_finished", mobility.finished)
+on_event("on_ai_command_completed", mobility.failed)
 on_event("on_biter_base_built", function(event)
   local e = event.entity
   if not (e and e.valid and e.type == "unit-spawner") then return end
@@ -815,6 +852,7 @@ script.on_event(defines.events.on_tick, function(event)
     if not update_squad(key, storage.squads[key], tick) then cadence.remove("squads", key) end
   end
   targeting.run(tick, is_hostile, order_attack)
+  mobility.step(tick)
   if tick % 30 == 0 then
     refresh_open_guis()
   end

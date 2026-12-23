@@ -45,6 +45,23 @@ for _, model in ipairs(models) do
   assert(unit.ai_settings.destroy_when_commands_fail == false and not unit.ai_settings.allow_try_return_to_spawner)
   for _, flag in ipairs(unit.flags) do assert(flag ~= "placeable-hostile") end
 end
+local costs = {gpt = {20, 4, 4}, claude = {16, 4, 20, 8}, deepseek = {16, 8, 4, 8}}
+local hp = {gpt = 960, claude = 460, deepseek = 300}
+for model, amounts in pairs(costs) do
+  local recipe = data.raw.recipe[prefix .. model]
+  assert(#recipe.ingredients == #amounts and recipe.results[1].amount == 1)
+  for i, amount in ipairs(amounts) do assert(recipe.ingredients[i].amount == amount) end
+  local unit = data.raw.unit[prefix .. model .. "-mech"]
+  assert(unit.max_health == hp[model] and unit.has_belt_immunity and unit.can_open_gates)
+  assert(unit.move_while_shooting == (model ~= "gpt"))
+  if model ~= "gpt" then assert(unit.ai_settings.strafe_settings.face_target) end
+  assert(#unit.running_sound_animation_positions == 2)
+  for _, layer in ipairs(unit.run_animation.layers) do
+    assert(layer.frame_count == 24 and layer.scale == 0.75 and layer.direction_count == 8)
+    assert(layer.frame_count * unit.distance_per_frame == 1.5)
+  end
+end
+print("通过：双倍生命与材料，双脚落地间隔、步幅、射击姿态及通行能力")
 local unlocked = {}
 for _, name in ipairs({"pacific-rim", prefix .. "claude", prefix .. "deepseek"}) do
   local technology = data.raw.technology[name]
@@ -119,6 +136,9 @@ for weapon = 0, 4 do
       assert(unit.corpse == base.corpse and unit.dying_explosion == base.dying_explosion)
       local attack = unit.attack_parameters
       assert(math.abs(attack.damage_modifier / base.attack_parameters.damage_modifier - 1 - 0.15 * math.ceil(w / 2)) < 0.001)
+      local blocked = false
+      for _, flag in ipairs(unit.flags) do if flag == "not-repairable" then blocked = true end end
+      assert(blocked and unit.healing_per_tick == 0)
       assert(math.abs(unit.movement_speed / base.movement_speed - 1 - 0.10 * math.floor(c / 2)) < 0.001)
       assert(math.abs(unit.max_health - base.max_health * (1 + 0.15 * math.ceil(c / 2))) <= 0.51)
       assert(unit.resistances[2].percent == base.resistances[2].percent + 5 * math.ceil(c / 2))
@@ -138,7 +158,7 @@ local events = {}
 storage = {}
 defines = {
   events = setmetatable({}, {__index = function(_, key) return key end}),
-  build_check_type = {script = 1}, inventory = {chest = 1}, command = {stop = 1, attack = 2}, distraction = {by_anything = 1},
+  build_check_type = {script = 1}, inventory = {chest = 1}, command = {stop = 1, attack = 2, go_to_location = 3}, distraction = {by_anything = 1, none = 0},
   relative_gui_type = {container_gui = 1}, relative_gui_position = {right = 1},
 }
 script = {
@@ -202,11 +222,13 @@ surface.play_sound = function(spec)
   cues[#cues + 1] = spec.path
 end
 local function nest(id, x, owner)
-  return {valid = true, unit_number = id, position = {x = x, y = 0}, force = owner, health = 100}
+  return {valid = true, name = "big-biter", surface = surface, unit_number = id, position = {x = x, y = 0}, force = owner, health = 100}
 end
 local near, far = nest(10, 75, enemy), nest(11, 600, enemy)
 near.type, far.type = "unit-spawner", "unit-spawner"
 local scans = 0
+local paths = 0
+surface.request_path = function(request) paths = paths + 1 return paths end
 surface.find_entities_filtered = function(filter)
   if filter.name then return {front} end
   if type(filter.type) == "table" then return {} end
@@ -231,12 +253,6 @@ surface.find_non_colliding_position = function(_, pos)
   if units < free_slots then return pos end
 end
 surface.spill_item_stack = function(spec) dropped = dropped + spec.stack.count end
-surface.create_unit_group = function(group)
-  group.valid, group.surface = true, surface
-  group.add_member = function(unit) unit.commandable.parent_group = group end
-  group.set_command = function(command) group.command = command end
-  return group
-end
 surface.create_entity = function(t)
   t.surface, t.valid = surface, true
   if t.name == prefix .. "deployer" then
@@ -248,6 +264,8 @@ surface.create_entity = function(t)
   end
   units, uid = units + 1, uid + 1
   t.unit_number, t.commandable, t.health, t.max_health = uid, {}, 100, 100
+  t.prototype = data.raw.unit[t.name]
+  t.commandable.set_command = function(cmd) t.commandable.command = cmd end
   t.destroy = function() t.valid, units = false, units - 1 end
   return t
 end
@@ -329,7 +347,7 @@ assert(fl.caps.gpt == 44)
 events.on_gui_click{player_index = 1, element = widgets["pr-gpt-minus"], control = true}
 assert(fl.caps.gpt == 0 and not widgets["pr-gpt-minus"].enabled)
 local key, squad = next(storage.squads)
-assert(squad.group.command.target == near)
+assert(squad.leader.commandable.command.destination == near.position)
 assert(charts == 1)
 local function run(first, last)
   for n = first, last do tick(n) end
@@ -356,6 +374,7 @@ writes = 0
 run(300, 359)
 assert(writes == 600, "夜间稳态只需更新脚下光晕的亮度")
 local scout = storage.robots[key]
+if scout.entity == squad.leader then scout = storage.robots[next(squad.members, key)] end
 local beam = scout.lights.beam
 beam.destroy()
 scout.entity.health = 35
@@ -364,12 +383,10 @@ assert(scout.lights.beam.valid and scout.lights.pool.color.r == 1 and scout.dama
 scout.entity.health = 100
 tick(375)
 assert(not scout.damage_fx and scout.lights.pool.color.b > 0.25)
-local previous = scout.entity.position
 scout.entity.position = {x = -64, y = 32}
 tick(390)
 assert(charts == 1 and scout.lights.beam.intensity == 0.78, "离队单兵不独立探图")
-squad.group.position = {x = -64, y = 32}
-scout.entity.position = previous
+for id in pairs(squad.members) do storage.robots[id].entity.position = {x = -64, y = 32} end
 surface.darkness = 0
 tick(405)
 assert(not scout.lights and charts == 2)
@@ -403,12 +420,12 @@ tick(4065)
 assert(squad.target == far and scans == 2)
 far.valid = false
 tick(4080)
-assert(not squad.target and squad.group.command.type == defines.command.stop)
+assert(not squad.target and squad.leader.commandable.command.type == defines.command.stop)
 tick(5865)
 assert(squad.target == near)
-squad.group.valid = false
+squad.leader = nil
 tick(5880)
-assert(squad.group.valid and squad.group.command.target == near)
+assert(squad.leader.valid and squad.leader.commandable.command.destination == near.position)
 local orphan = next(squad.members)
 if orphan == key then orphan = next(squad.members, orphan) end
 squad.members[orphan], squad.members[key] = nil, nil
@@ -516,7 +533,7 @@ local lanes = require("hangar").lanes(batch)
 for phase = 0, 4 do
   for _, blocked in ipairs({false, true}) do
     surface.can_place_entity = function(spec)
-      return not blocked or spec.position.x ~= -1.25 or spec.position.y ~= 3.1
+      return not blocked or spec.position.x ~= -2.5 or spec.position.y ~= 3.1
     end
     local plan = assert(require("staging").plan(front, batch, lanes, names, phase))
     assert(#plan == 150)
@@ -613,7 +630,7 @@ mobile.type = "unit"
 run(9946, 9960)
 assert(team.zone.mode == 1 and team.target == mobile)
 mobile.position.x = 180
-team.group.position = {x = 155, y = 0}
+for id in pairs(team.members) do storage.robots[id].entity.position = {x = 155, y = 0} end
 run(9961, 9975)
 assert(team.target == near, "防区必须以前线为中心，不能跟随小队漂移")
 near.valid = false

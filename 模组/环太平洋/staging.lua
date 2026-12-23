@@ -1,9 +1,10 @@
--- 机甲最大碰撞框宽 1 格。候选点间距 1.25 格，预检时彼此不会抢占位置。
+-- 机甲最大碰撞框宽 1 格。按加宽后的外甲间隔出仓，防止初始阵形叠成一团。
+local spacing = require("bay").spacing
 local staging = {}
 local slots = {}
 for y = -22, 17 do
   for x = -19, 19 do
-    local dx, dy = x * 1.25, 3.1 + y * 1.25
+    local dx, dy = x * spacing, 3.1 + y * spacing
     if dx * dx + dy * dy <= 24 * 24 then
       slots[#slots + 1] = {dx, dy, dx * dx + (dy - 3.1) ^ 2}
     end

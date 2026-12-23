@@ -78,7 +78,7 @@ local function panel(state, key, color, level)
     local entity = state.entity
     state.lights[key] = rendering.draw_sprite{
       sprite = pilot and "pacific-rim-pilot-light" or "pacific-rim-frontline-" .. key .. "-light",
-      target = pilot and {type = "entity", entity = entity, offset = {0, -0.46}} or entity,
+      target = pilot and {type = "entity", entity = entity, offset = {0, bay.shift - 0.28}} or entity,
       surface = entity.surface, render_layer = pilot and "higher-object-above" or "higher-object-under",
       light_mode = "light", tint = tint(color, level),
     }
@@ -92,10 +92,7 @@ function lighting.robot(robot, tick, ratio, position, tier)
   local pos = position or unit.position
   robot.light_position = pos
   local moving = last and (last.x ~= pos.x or last.y ~= pos.y)
-  local command = unit.commandable
-  local group = command and command.parent_group
-  local attacking = group and group.valid and
-    (group.state == defines.group_state.attacking_target or group.state == defines.group_state.attacking_distraction)
+  local attacking = robot.braced
   local color = optics[robot.type]
   local power = attacking and 1 or moving and 0.78 or 0.30
   -- 灯光跟随实体移动。只在亮度、姿态或血量变化时重写固定属性，失效的对象随时重建。
@@ -115,7 +112,7 @@ function lighting.robot(robot, tick, ratio, position, tier)
     if robot.lights.pool then remove(robot.lights, "pool") end
   else
     local same_color = robot.light_hp and (robot.light_hp <= 0.40) == alert
-    illuminate(robot, "pool", alert and red or color, fill * output, 0.62, -0.32, same_color)
+    illuminate(robot, "pool", alert and red or color, fill * output, 1.15, bay.shift, same_color)
   end
   if changed then robot.light_power, robot.light_output, robot.light_hp = power, output, hp end
 end

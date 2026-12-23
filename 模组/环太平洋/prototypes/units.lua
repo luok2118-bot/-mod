@@ -2,7 +2,7 @@ local upgrades = require("upgrades")
 local sounds = require("prototypes.sounds")
 local balance = require("prototypes.balance")
 local bay = require("bay")
--- 三种机甲单位：复用原版 unit 的 AI 与寻路机制（unit group），由 control.lua 生成并指挥。
+-- 三种机甲单位：使用原生寻路和武器，由小队统一调度。
 local function mech_animation(stem, size, frames, rate)
   local base = {
     filename = "__pacific-rim__/graphics/entity/" .. stem .. ".png",
@@ -14,7 +14,7 @@ local function mech_animation(stem, size, frames, rate)
     direction_count = 8,
     animation_speed = rate,
     scale = bay.walk_scale,
-    shift = {0, -0.32},
+    shift = {0, bay.shift},
   }
   -- 同一组方向、步幅和攻击时序，避免独立播放时灯位滑动。
   local light = table.deepcopy(base)
@@ -35,6 +35,10 @@ local function mech(model, attack_frames, attack, collision_half, weapon, chassi
   local variant = weapon + chassis > 0
   attack.range, attack.cooldown = stats.range, stats.cooldown
   attack.damage_modifier = (attack.damage_modifier or 1) * stats.damage
+  local ranged = model ~= "gpt"
+  -- 只在敌人逼近时才横移，始终朝向交火目标。射程外不做随机走位。
+  local spacing = model == "claude" and 5 or 8
+  attack.min_attack_distance = stats.range
   attack.sound, attack.cyclic_sound = sounds.attack[model], nil
   -- 步态由移动距离推进，攻击按机甲武器的冷却时间播放一轮。
   local run = mech_animation(model .. "-mech", bay.walk_size, bay.walk_frames, 1)
@@ -46,29 +50,44 @@ local function mech(model, attack_frames, attack, collision_half, weapon, chassi
     localised_name = variant and {"pacific-rim.unit-rank", {"entity-name." .. upgrades.name(model, 0, 0)}, weapon, chassis} or nil,
     icon = "__pacific-rim__/graphics/icons/" .. model .. ".png",
     icon_size = 64,
-    flags = {"placeable-player", "player-creation", "not-flammable"},
+    flags = {"placeable-player", "player-creation", "not-flammable", "not-repairable"},
     max_health = stats.health,
     resistances = {
       {type = "physical", decrease = stats.physical, percent = stats.percent},
       {type = "acid", percent = stats.acid},
     },
     walking_sound = sounds.step(model),
-    -- 一轮步态只强调一次重踏，避免高速行走时两个落脚点连续抢占声道。
-    running_sound_animation_positions = {1},
+    -- 左右脚分别在两段支撑期开始时落地，同类声音由原生聚合限流。
+    running_sound_animation_positions = {1, 1 + bay.walk_frames / 2},
     corpse = "pacific-rim-" .. model .. "-remnants",
     random_corpse_variation = true,
     collision_box = {{-collision_half, -collision_half}, {collision_half, collision_half}},
-    selection_box = {{-collision_half - 0.2, -collision_half - 0.3}, {collision_half + 0.2, collision_half + 0.1}},
+    -- 只放大外甲和选框。保留脚底通行宽度，旧厂区的单格通道仍能通过。
+    selection_box = {{-1.05, -2.4}, {1.05, 0.35}},
     healing_per_tick = 0,
     attack_parameters = attack,
     vision_distance = 30,
     movement_speed = stats.speed,
-    distance_per_frame = 0.18,
+    distance_per_frame = 2 * bay.step / bay.walk_frames,
+    rotation_speed = 0.0125,
+    has_belt_immunity = true,
+    can_open_gates = true,
+    affected_by_tiles = false,
+    move_while_shooting = ranged,
+    min_pursue_time = 0,
+    max_pursue_distance = 48,
     distraction_cooldown = 300,
     run_animation = run,
     ai_settings = {
       destroy_when_commands_fail = false,
       allow_try_return_to_spawner = false,
+      join_attacks = false,
+      path_resolution_modifier = 1,
+      strafe_settings = ranged and {
+        max_distance = spacing + 2, ideal_distance = spacing, ideal_distance_tolerance = 1.5,
+        ideal_distance_variance = 0, ideal_distance_importance = 1,
+        ideal_distance_importance_variance = 0, face_target = true,
+      } or nil,
     },
   }
 end

@@ -1,0 +1,191 @@
+-- 在仓库根目录运行 lua 工具/环太平洋遭遇战测试.lua。
+-- 驱动真实事件和指令逻辑，手动模拟位移、路径回调及伤害。引擎碰撞和开火需在游戏里确认。
+package.path = "模组/环太平洋/?.lua;" .. package.path
+local events = {}
+defines = {
+  events = setmetatable({}, {__index = function(_, key) return key end}),
+  command = {attack = 1, stop = 2, go_to_location = 3}, distraction = {none = 0},
+  behavior_result = {fail = 1},
+}
+script = {
+  on_init = function(f) events.init = f end,
+  on_configuration_changed = function(f) events.change = f end,
+  on_event = function(key, f) events[key] = f end,
+}
+commands = {add_command = function() end}
+local enemy, neutral = {index = 2}, {index = 3}
+local force = {index = 1, technologies = {}, chart = function() end,
+  get_friend = function(f) return f == neutral end, get_cease_fire = function(f) return f.truce end}
+local surface = {index = 1, valid = true, darkness = 0}
+game = {forces = {force, enemy, neutral}, surfaces = {surface}, tick = 0, connected_players = {}}
+require("control")
+local function pos(x,y) return {x = x, y = y or 0} end
+local function bug(id, x, health, name, kind)
+  return {unit_number = id, type = kind or "unit", name = name or "small-biter", force = enemy,
+    position = pos(x), health = health or 15, valid = true, surface = surface}
+end
+local squad, nest, spare, swarm, requests, team, scans
+surface.find_entities_filtered = function(q)
+  if q.name then return {} end
+  if q.type == "unit-spawner" then return {nest, spare} end
+  assert(type(q.type) == "table" and #q.force == 1 and q.force[1] == enemy)
+  scans = scans + 1
+  return swarm
+end
+surface.request_path = function(q)
+  assert(q.force == force and q.can_open_gates and q.entity_to_ignore)
+  assert(q.bounding_box == q.entity_to_ignore.prototype.collision_box)
+  assert(q.collision_mask == q.entity_to_ignore.prototype.collision_mask)
+  assert(not q.pathfind_flags.cache and not q.pathfind_flags.allow_paths_through_own_entities)
+  requests[#requests+1] = q
+  return #requests
+end
+local function run(count)
+  for _ = 1, count do
+    game.tick = game.tick + 1
+    events.on_tick{tick = game.tick}
+  end
+end
+local function setup()
+  storage, game.tick, enemy.truce = {}, 0, nil
+  events.init()
+  nest, spare = bug(100, 100, 500, "biter-spawner", "unit-spawner"), bug(101, 200, 500, "biter-spawner", "unit-spawner")
+  squad = {members = {}, target = nest, group = {valid = true}, zone = require("sectors").new(nest)}
+  storage.squads[1] = squad
+  team, swarm, requests, scans = {}, {}, {}, 0
+  for id, model in ipairs({"gpt", "claude", "deepseek"}) do
+    local unit = {unit_number = id, valid = true, position = pos(2-id), force = force, surface = surface,
+      name = "pacific-rim-" .. model .. "-mech", health = 100, max_health = 100,
+      prototype = {collision_box = {}, collision_mask = {}}, issued = 0, commandable = {}}
+    unit.commandable.set_command = function(cmd)
+      assert(cmd.distraction == defines.distraction.none)
+      unit.order, unit.issued = cmd, unit.issued + 1
+    end
+    team[id] = {entity = unit, type = model, state = "in_squad"}
+    storage.robots[id], squad.members[id] = team[id], true
+  end
+  events.change()
+  run(15)
+  assert(squad.target == nest and squad.claim == 100 and not squad.group)
+  for _, robot in ipairs(team) do assert(robot.entity.order.destination == nest.position) end
+end
+local function hit(id, e)
+  events.on_entity_damaged{entity = team[id].entity, cause = e, tick = game.tick}
+end
+local function fail(id)
+  events.on_ai_command_completed{unit_number = id, result = defines.behavior_result.fail}
+end
+local function finish(id, points, busy)
+  events.on_script_path_request_finished{id = id, path = points, try_again_later = busy, tick = game.tick}
+end
+
+setup()
+local gun, missile = team[2].entity, team[3].entity
+local threat, light, big = bug(4, -2, 200), bug(5, 6), bug(6, 25, 800, "behemoth-spitter")
+swarm = {light, big, threat}
+run(30)
+assert(squad.battle and squad.target == nest and storage.commitments[1][100] == 1)
+assert(team[1].nav.target == threat and gun.order.target == light and missile.order.target == big)
+assert(gun.speed <= team[2].cruise * 0.22 and missile.speed <= team[3].cruise * 0.14)
+local issued = missile.issued
+for i = 1, 120 do hit(3, threat) end
+assert(team[1].nav.target == threat and missile.issued == issued)
+for i = 1, 64 do
+  threat.health, big.health = threat.health - 1, big.health - 1
+  hit(3, threat)
+  run(60)
+end
+assert(squad.target == nest and not squad.blacklist[100] and squad.battle)
+assert(missile.issued == issued and scans <= 132, "持续交火时不应反复打断火箭装填")
+threat.valid, light.valid, big.valid = false, false, false
+run(150)
+assert(squad.battle and gun.order.type == defines.command.stop)
+run(45)
+assert(not squad.battle and gun.order.destination == nest.position and squad.claim == 100)
+print("通过：途中遭遇、近战保护后排、机枪清杂、火箭锁重甲、交火制动、持续交战 64 秒及脱战续行")
+
+setup()
+local attacker = bug(22, -12, 200, "big-spitter")
+hit(3, attacker)
+assert(squad.battle and team[2].entity.order.target == attacker, "遇袭须在伤害事件内反击")
+swarm = {attacker}
+nest.valid = false
+run(15)
+assert(not squad.claim and squad.battle and not squad.target)
+attacker.valid = false
+run(195)
+assert(squad.target == spare and squad.claim == 101)
+swarm = {bug(23, 6, 100)}
+run(30)
+assert(squad.battle)
+require("sectors").configure(squad.zone, -1)
+enemy.truce = true
+run(30)
+assert(not squad.battle and not squad.target and not squad.claim)
+for _, r in ipairs(team) do assert(r.entity.order.type == defines.command.stop) end
+print("通过：背后遇袭立即反击，原巢消失后转攻新巢，战区变更及停火撤销交战")
+
+setup()
+local bait = bug(33, 30, 200)
+swarm = {bait}
+run(30)
+assert(squad.battle)
+for _, r in ipairs(team) do r.entity.position = pos(27) end
+bait.position = pos(51)
+run(210)
+assert(not squad.battle and squad.target == nest and team[1].nav.target == nest)
+local unreachable = bug(34, 43, 150)
+swarm = {unreachable}
+run(30)
+assert(squad.battle)
+run(1110)
+assert(not squad.battle and squad.target == nest and team[1].nav.target == nest)
+print("通过：首次接敌点限制追击 48 格，隔水不可达敌人无法永久拖住队伍")
+
+setup()
+local scout = team[1].entity
+fail(1)
+run(15)
+assert(#requests == 1 and scout.order.type == defines.command.stop)
+finish(1, nil, true)
+run(15)
+assert(#requests == 1)
+run(15)
+assert(#requests == 2)
+finish(2, {{position = pos(1)}, {position = pos(1, 2)}, {position = pos(1, 6)},
+  {position = pos(8, 6)}, {position = pos(8, 0)}, {position = pos(96)}})
+run(15)
+assert(scout.order.destination.x == 1 and scout.order.destination.y == 6)
+scout.position = pos(1, 6)
+run(15)
+assert(scout.order.destination.x == 8 and scout.order.destination.y == 6)
+fail(1)
+run(15)
+assert(team[1].nav.request == 3)
+local ambush = bug(44, 2, 100)
+ambush.position.y = 6
+hit(1, ambush)
+finish(3, {{position = pos(-20)}})
+run(15)
+assert(scout.order.target == ambush and not storage.paths[3])
+print("通过：厂区无缓存重寻路、繁忙退避、沿拐角推进，途中接敌会丢弃过期路线")
+
+setup()
+local r = team[2]
+for _ = 1, 20 do run(1) end
+assert(r.phase == 0, "受阻时不能空走步频")
+r.entity.position = pos(0.375)
+run(1)
+local high = r.entity.speed
+r.entity.position = pos(0.75)
+run(1)
+assert(r.phase == 0 and r.entity.speed < high * 0.5)
+swarm = {bug(45, 18, 100)}
+run(30)
+local before = r.entity.issued
+for i = 1, 10 do
+  swarm[1].position.x = i % 2 == 0 and 18 or 19.5
+  run(15)
+end
+assert(r.entity.issued == before and r.entity.order.target == swarm[1])
+print("通过：落地减速按真实里程推进，射程边缘不中断射击命令")

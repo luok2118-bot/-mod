@@ -42,7 +42,7 @@ end
 
 function sectors.claim(squad, target)
   sectors.release(squad)
-  local owner, id = squad.group.force.index, target.unit_number
+  local owner, id = squad.leader.force.index, target.unit_number
   local counts = storage.commitments[owner] or {}
   storage.commitments[owner] = counts
   counts[id] = (counts[id] or 0) + 1
