@@ -31,7 +31,7 @@ function targeting.request(key, squad, tick)
   squad.searching = true
 end
 
--- 出仓前也走同一个限流队列，不凭过期目标出仓。完成批次不占名额。
+-- 出仓前也走同一个限流队列，不凭过期目标出仓。
 function targeting.ready(fl, tick, hostile)
   local zone = fl.zone
   if sectors.accept(zone, fl.entity.force, fl.contact, tick, hostile) then return true end

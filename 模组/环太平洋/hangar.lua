@@ -66,7 +66,7 @@ end
 
 function hangar.update(fl)
   if not fl.batch or not (fl.core and fl.core.valid)
-    or (fl.finished and (fl.state == "capacity" or fl.state == "standby")) then
+    or (fl.finished and fl.state == "standby") then
     if fl.visuals then hangar.clear(fl) end
     return
   end

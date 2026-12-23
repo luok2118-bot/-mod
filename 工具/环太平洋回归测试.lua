@@ -28,13 +28,11 @@ function data:extend(list)
     self.raw[kind][name] = prototype
   end
 end
-require("settings")
-local cap_setting = assert(data.raw["int-setting"]["pacific-rim-capacity"])
-assert(cap_setting.setting_type == "runtime-global" and cap_setting.default_value == -1 and cap_setting.minimum_value == -1)
 require("data")
 require("data-final-fixes")
 local prefix = "pacific-rim-"
 local models = {"gpt", "claude", "deepseek"}
+for i = 1, 5 do assert(not data.raw.technology[prefix .. "command-" .. i]) end
 local function recipe(name, category)
   local r = assert(data.raw.recipe[prefix .. name])
   assert(not r.category and #r.categories == 1 and r.categories[1] == category, r.name)
@@ -185,7 +183,7 @@ inventory.get_contents = function()
   return contents
 end
 
-local charts, dropped, units, capacity, uid = 0, 0, 0, 149, 100
+local charts, dropped, units, free_slots, uid = 0, 0, 0, 149, 100
 local friendly, enemy, truce = {}, {}, {}
 local force = {
   index = 1, technologies = {},
@@ -222,7 +220,7 @@ surface.find_entities_filtered = function(filter)
 end
 local reserved, check_tick, available = {}, -1, 0
 surface.can_place_entity = function(spec)
-  if game.tick ~= check_tick then check_tick, available, reserved = game.tick, capacity, {} end
+  if game.tick ~= check_tick then check_tick, available, reserved = game.tick, free_slots, {} end
   local id = spec.position.x .. "/" .. spec.position.y
   assert(not reserved[id], "重复占用出仓点")
   if available == 0 then return false end
@@ -230,7 +228,7 @@ surface.can_place_entity = function(spec)
   return true
 end
 surface.find_non_colliding_position = function(_, pos)
-  if units < capacity then return pos end
+  if units < free_slots then return pos end
 end
 surface.spill_item_stack = function(spec) dropped = dropped + spec.stack.count end
 surface.create_unit_group = function(group)
@@ -266,9 +264,9 @@ fl.caps = {gpt = 0, claude = 0, deepseek = 0}
 tick(15)
 assert(fl.state == "disabled" and reads == 0)
 fl.caps = {gpt = 50, claude = 50, deepseek = 50}
-tick(30)
-assert(fl.state == "too-large" and reads == 0)
-settings = {global = {["pacific-rim-capacity"] = {value = 150}}}
+fl.state = "too-large"
+events.change()
+assert(fl.state == "gathering" and not fl.batch)
 events.on_gui_opened{entity = front, player_index = 1}
 tick(30)
 assert(fl.core.disabled_by_script and not fl.batch and inventory[1].count == 49)
@@ -294,30 +292,22 @@ fl.core.crafting_progress = 0.99
 tick(102)
 assert(#cues == 2 and cues[2] == prefix .. "frontline-lock")
 fl.core.products_finished = 1
-settings.global["pacific-rim-capacity"].value = -1
 tick(105)
 assert(fl.finished and fl.core.disabled_by_script and units == 0 and not next(storage.robots))
-local manpower = require("capacity")
-assert(fl.state == "capacity" and manpower.limit(force) == 30 and units == 0)
-for i, limit in ipairs({60,120,240,480,600}) do
-  local name = prefix .. "command-" .. i
-  assert(data.raw.technology[name].prerequisites[1] == (i==1 and "pacific-rim" or prefix.."command-"..(i-1)))
-  force.technologies[name] = {researched = true}
-  assert(manpower.limit(force) == limit)
-end
-settings = {global = {["pacific-rim-capacity"] = {value = 0}}}
-assert(manpower.fits(force, 999999))
-settings.global["pacific-rim-capacity"].value = -1
+-- 模拟从有容量限制的旧版升级，已扣除的批次必须完整保留。
+storage.strength = {[force.index] = 600}
+fl.state, fl.retry_at = "capacity", 99999
+events.change()
+assert(not storage.strength and fl.state == "standby" and fl.finished and #fl.batch == 4)
 tick(120)
 assert(fl.state == "standby" and fl.contact == near)
 tick(135)
 assert(uid == 100 and fl.retry_at == 255, "空间不足时不应创建临时机甲")
-capacity = 150
+free_slots = 150
 research(force, 3, 2)
 tick(210)
 assert(units == 0 and fl.report.total.deployed == 0)
 tick(255)
-assert(manpower.used(force) == 150)
 assert(units == 150 and not fl.batch and scans == 0)
 assert(#cues == 2, "等待空间或重试时重复播放了舱门音效")
 local rare = 0
@@ -455,16 +445,14 @@ print("通过：前线和阵营战报、快捷调整、部署回滚不计数、�
 local dest = {index = 2}
 events.on_forces_merging{source = force, destination = dest}
 assert(not storage.reports[1] and storage.reports[2].total.alive == 149)
-assert(manpower.used(dest) == 149 and manpower.used(force) == 0)
 local survivor = storage.robots[orphan]
 assert(survivor.report_force == 2)
 events.on_entity_died{entity = survivor.entity}
-assert(manpower.used(dest) == 148)
 assert(storage.reports[2].total.lost == 2 and fl.report.total.alive == 148)
 print("通过：暂停前线跳过库存检查、多人共用查询、独立切换视图和阵营合并后继续记分")
 
 -- 预检通过后引擎仍有可能拒绝创建。不能遗留轮转项或重复统计。
-storage, units, capacity = {}, 0, 150
+storage, units, free_slots = {}, 0, 150
 events.init()
 local dock = storage.frontlines[1]
 local create = surface.create_entity
@@ -479,17 +467,16 @@ surface.create_entity = function(t)
 end
 tick(6000)
 tick(6015)
-assert(manpower.used(force) == 0)
 assert(tries == 3 and units == 0 and not next(storage.robots) and not next(storage.reports))
 for i = 0, 14 do assert(not next(storage.rotation.robots[i])) end
 assert(dock.batch and dock.retry_at == 6135 and dock.state == "blocked")
-capacity = 0
+free_slots = 0
 for _, delay in ipairs({240, 480, 600, 600}) do
   local retry = dock.retry_at
   tick(retry)
   assert(dock.retry_at == retry + delay and tries == 3 and units == 0)
 end
-capacity, surface.create_entity = 150, create
+free_slots, surface.create_entity = 150, create
 tick(dock.retry_at)
 assert(units == 10 and dock.report.total.deployed == 10 and not dock.batch and not dock.retry_delay)
 print("通过：拒绝创建时整队回滚、清理轮转项、堵塞退避和恢复后只记一次出击")
@@ -545,9 +532,8 @@ for phase = 0, 4 do
 end
 print("通过：预检重试保留三条坡道对位，单个出口受阻时 150 台机甲互不重叠")
 
--- 两个机库争用最后一批名额。所有材料已经扣除，不能拆队、超编或重复记账。
-storage, units, capacity = {}, 0, 150
-settings.global["pacific-rim-capacity"].value = 10
+-- 多个前线可以同时完工，出仓仍按队列进行。
+storage, units, free_slots = {}, 0, 150
 surface.create_entity = create
 surface.can_place_entity = function() return true end
 near.valid, far.valid = true, true
@@ -575,22 +561,23 @@ for _, f in pairs(storage.frontlines) do
   f.finished = true
 end
 run(9600, 9631)
-assert(units == 10 and manpower.used(force) == 10 and whole_checks == 0)
 local a, b = storage.frontlines[1], storage.frontlines[2]
-if a.batch then a,b = b,a end
-assert(b.state == "capacity" and b.finished and b.batch[1].quality == "rare")
-local before = storage.reports[1].total.deployed
+assert(units == 20 and whole_checks == 0 and not a.batch and not b.batch)
+assert(storage.reports[1].total.deployed == 20)
 for _, member in pairs(storage.robots) do
-  events.on_entity_died{entity = member.entity}
-  member.entity.destroy()
+  assert(member.entity.quality == "rare")
+  if member.report == a.report then
+    events.on_entity_died{entity = member.entity}
+    member.entity.destroy()
+  else
+    member.enlisted = force.index
+  end
 end
-assert(manpower.used(force) == 0 and not next(storage.squads))
 run(9632, 9660)
-assert(not b.batch and manpower.used(force) == 10 and storage.reports[1].total.deployed == before + 10)
-settings.global["pacific-rim-capacity"].value = 1
 events.change()
-assert(manpower.used(force) == 10 and units == 10 and storage.reports[1].total.deployed == 20)
-print("通过：双前线同帧完工不超编，阵亡释放名额，等待批次自动出仓，降低上限不删除现役机甲")
+for _, member in pairs(storage.robots) do assert(not member.enlisted) end
+assert(units == 10 and storage.reports[1].total.deployed == 20 and storage.reports[1].total.alive == 10)
+print("通过：双前线同帧完工均自动出仓，升级清除旧名额记录，保留现役机甲和战报")
 
 local sid, team = next(storage.squads)
 near.valid = false
@@ -618,7 +605,7 @@ local v = storage.views[1]
 local function cycle(back)
   events.on_gui_click{player_index = 1, element = v.zone, shift = back}
 end
-assert(v.zone.caption[2] == 512 and v.strength.caption[2] == 10 and v.strength.caption[3] == 1)
+assert(v.zone.caption[2] == 512 and not widgets["pr-strength"])
 cycle(true)
 cycle(true)
 mobile = nest(9902, 60, enemy)
@@ -654,7 +641,6 @@ assert(team.target == near)
 print("通过：防御小队能自主转向新来袭单位，威胁消失后继续清巢")
 
 -- 空区内即使生产完成也不创建实体。新巢触发无需再次操作前线。
-settings.global["pacific-rim-capacity"].value = 30
 near.valid = false
 a.finished = true
 a.batch = {{name = prefix .. "deepseek", count = 10, quality = "rare"}}
@@ -663,5 +649,27 @@ assert(a.batch and a.state == "standby" and units == 10)
 near.valid = true
 events.on_biter_base_built{entity = near}
 run(10501, 10560)
-assert(not a.batch and units == 20 and manpower.used(force) == 20)
+assert(not a.batch and units == 20 and storage.reports[1].total.alive == 20)
 print("通过：战区清空时保留整批，发现新巢后自动出仓")
+
+-- 五个完整批次跨越旧版满科技上限。两处敌巢足以分派五队。
+storage, units, free_slots = {}, 0, 150
+near.valid, far.valid, far.position.x = true, true, 300
+events.init()
+for i = 1, 5 do
+  local building = {}
+  for k, value in pairs(front) do building[k] = value end
+  building.unit_number = i
+  events.on_built_entity{entity = building}
+  local f = storage.frontlines[i]
+  f.core = {valid = true, energy = 1, products_finished = 1, crafting_progress = 0}
+  f.finished, f.batch, f.state = true, batch, "capacity"
+end
+storage.strength = {[force.index] = 600}
+events.change()
+run(10561, 10680)
+assert(units == 750 and storage.reports[1].total.alive == 750)
+assert(storage.commitments[1][near.unit_number] == 3 and storage.commitments[1][far.unit_number] == 2)
+events.change()
+assert(storage.reports[1].total.deployed == 750 and units == 750)
+print("通过：旧版等待容量的五个满编批次自动部署 750 台，仍按每巢最多三队分派")

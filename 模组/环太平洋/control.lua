@@ -22,7 +22,6 @@ end
 
 local CORE_NAME = "pacific-rim-deployer"
 local targeting = require("targeting")
-local capacity = require("capacity")
 local sectors = require("sectors")
 local staging = require("staging")
 local cadence = require("cadence")
@@ -39,7 +38,7 @@ local DISTRACTION = defines.distraction
 local function init_storage()
   storage.frontlines = storage.frontlines or {}
   storage.robots = storage.robots or {}
-  storage.strength, storage.commitments = {}, {}
+  storage.commitments = {}
   storage.debris = storage.debris or {}
   targeting.reset()
   cadence.reset()
@@ -294,11 +293,6 @@ local function start_batch(fl, core)
     fl.state = "disabled"
     return
   end
-  local limit = capacity.limit(fl.entity.force)
-  if limit > 0 and size > limit then
-    fl.state = "too-large"
-    return
-  end
   local inventory = fl.entity.get_inventory(defines.inventory.chest)
   local counts = stock_counts(inventory)
   for _, kind in ipairs(TYPE_ORDER) do
@@ -356,7 +350,6 @@ local function deploy(fl, tick)
   end
   if form_squad(members, fl.zone, fl.contact, tick) then
     for key in pairs(members) do
-      capacity.enlist(storage.robots[key])
       records.deploy(storage.robots[key], fl)
     end
     fl.contact = nil
@@ -380,14 +373,8 @@ local function ensure_core(fl)
   return core
 end
 
--- 只在实际出仓时占用容量。多个机库同时完工也必须在出仓队列头重新确认。
+-- 出仓排队期间目标可能被消灭或已分派给其他小队。
 local function ready(fl, tick)
-  local count = 0
-  for _, stack in ipairs(fl.batch) do count = count + stack.count end
-  if not capacity.fits(fl.entity.force, count) then
-    fl.state = "capacity"
-    return false
-  end
   if not targeting.ready(fl, tick, is_hostile) then
     fl.state = "standby"
     return false
@@ -442,7 +429,6 @@ local function process_robots(tick)
     local squad = storage.squads[robot.squad_key]
     local sleeping = squad and squad.sleeping
     if not (entity and entity.valid) then
-      capacity.release(robot)
       records.retire(robot, false)
       damage.clear(robot)
       lighting.clear(robot)
@@ -502,6 +488,8 @@ script.on_configuration_changed(function()
   init_storage()
   scan_surfaces()
   for index in pairs(storage.open_guis) do close_frontline_gui(index) end
+  -- 清理 0.6.0 的名额记录，重新评估尚未开工和已完工的批次。
+  storage.strength = nil
   local homes = {}
   for _, fl in pairs(storage.frontlines) do
     if fl.entity.valid then
@@ -515,6 +503,10 @@ script.on_configuration_changed(function()
     hangar.clear(fl)
     damage.clear(fl)
     lighting.clear(fl)
+    if fl.state == "capacity" or fl.state == "too-large" then
+      fl.state = fl.finished and "standby" or fl.batch and "deploying" or "gathering"
+      fl.retry_at, fl.retry_delay = 0, nil
+    end
     fl.queued = nil
     fl.retry_at = fl.retry_at or 0
     if fl.core and fl.core.valid then
@@ -584,7 +576,6 @@ script.on_configuration_changed(function()
     robot.next_visual, robot.detail = nil, nil
     robot.next_vision, robot.last_vision_tick, robot.last_vision_pos, robot.enlisted = nil, nil, nil, nil
     if entity.valid and (assigned[key] or robot.state == "in_squad" or robot.state == "attacking" or robot.idle_mode == "spawner") then
-      capacity.enlist(robot)
       records.deploy(robot)
     end
     if entity.valid and not assigned[key] then
@@ -621,7 +612,6 @@ end
 local function handle_removed(event, died)
   local robot = storage.robots[event.entity.unit_number]
   if robot then
-    capacity.release(robot)
     local squad = storage.squads[robot.squad_key]
     if squad then
       squad.members[event.entity.unit_number] = nil
@@ -658,7 +648,6 @@ on_event("on_surface_deleted", function(event)
   storage.search.maps[event.surface_index] = nil
 end)
 on_event("on_forces_merging", function(event)
-  capacity.merge(event)
   records.merge(event)
   for _, squad in pairs(storage.squads) do
     if squad.owner == event.source.index then
