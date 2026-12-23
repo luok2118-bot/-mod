@@ -115,7 +115,7 @@ end}
 
 local widgets = {}
 local function widget(t)
-  t.valid, t.children = true, {}
+  t.valid, t.children, t.style = true, {}, {}
   if t.name then widgets[t.name] = t end
   t.destroy = function() t.valid = false end
   t.add = function(child)
@@ -144,6 +144,7 @@ end
 local charts, dropped, units, capacity, uid = 0, 0, 0, 149, 100
 local friendly, enemy, truce = {}, {}, {}
 local force = {
+  index = 1,
   get_friend = function(other) return other == friendly end,
   get_cease_fire = function(other) return other == truce end,
   chart = function() charts = charts + 1 end,
@@ -209,7 +210,7 @@ fl.caps = {gpt = 50, claude = 50, deepseek = 50}
 events.on_gui_opened{entity = front, player_index = 1}
 tick(30)
 assert(fl.core.disabled_by_script and not fl.batch and inventory[1].count == 49)
-assert(widgets["pr-gpt-label"].caption[4] == 1 and not widgets["pr-gpt-plus"].enabled)
+assert(widgets["pr-gpt-label"].caption == "1" and not widgets["pr-gpt-plus"].enabled)
 inventory[4].valid_for_read, inventory[4].count = true, 1
 tick(60)
 assert(not fl.core.disabled_by_script and #fl.batch == 4 and #inventory.get_contents() == 0)
@@ -235,7 +236,7 @@ tick(105)
 assert(fl.finished and fl.core.disabled_by_script and units == 0 and not next(storage.robots))
 capacity = 150
 tick(210)
-assert(units == 0)
+assert(units == 0 and fl.report.total.deployed == 0)
 tick(225)
 assert(units == 150 and not fl.batch and scans == 0)
 assert(#cues == 2, "等待空间或重试时重复播放了舱门音效")
@@ -244,6 +245,14 @@ for _, robot in pairs(storage.robots) do
   if robot.entity.quality == "rare" then rare = rare + 1 end
 end
 assert(rare == 1)
+assert(fl.report.total.deployed == 150 and fl.report.total.alive == 150)
+events.on_gui_opened{entity = front, player_index = 1}
+events.on_gui_click{player_index = 1, element = widgets["pr-scope"]}
+assert(storage.views[1].global and widgets["pr-total-alive"].caption == "150")
+events.on_gui_click{player_index = 1, element = widgets["pr-gpt-minus"], shift = true}
+assert(fl.caps.gpt == 44)
+events.on_gui_click{player_index = 1, element = widgets["pr-gpt-minus"], control = true}
+assert(fl.caps.gpt == 0 and not widgets["pr-gpt-minus"].enabled)
 local key, squad = next(storage.squads)
 assert(squad.group.command.target == near)
 assert(charts > 0 and charts < 50)
@@ -278,3 +287,18 @@ fl.batch = {{name = prefix .. "gpt", quality = "rare", count = 2}}
 events.on_player_mined_entity{entity = front}
 assert(dropped == 2 and not storage.frontlines[1] and units == 150)
 print("通过：内部部署机失效后拆除前线退料，出击小队保留")
+
+local agent = storage.robots[key].entity
+local victim = nest(30, 42, enemy)
+victim.type = "unit-spawner"
+events.on_entity_died{entity = victim, cause = agent}
+victim.force = friendly
+events.on_entity_died{entity = victim, cause = agent}
+local total = storage.reports[force.index].total
+assert(total.kills == 1 and total.nests == 1 and total.deployed == 150)
+events.on_entity_died{entity = agent}
+agent.valid = false
+tick(5685)
+assert(total.lost == 1 and total.alive == 149 and fl.report.total.lost == 1)
+assert(fl.report.total.kills == 1 and fl.report.total.nests == 1)
+print("通过：前线和阵营战报、快捷调整、部署回滚不计数、友军排除、拆除后战绩和阵亡去重")

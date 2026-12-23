@@ -1,5 +1,7 @@
 -- 环太平洋 Mod 运行时逻辑：机甲生产、前线集结、派发进攻、视野揭开与自定义 GUI。
 
+local records = require("records")
+local panel = require("panel")
 local hangar = require("hangar")
 local damage = require("damage")
 local lighting = require("lighting")
@@ -24,7 +26,6 @@ local VISION_INTERVAL = 60
 local VISION_RADIUS = 16
 local VISION_REFRESH_TICKS = 300
 
-local GUI_FRAME_NAME = "pacific-rim-frontline-frame"
 
 local DISTRACTION = defines.distraction
   and (defines.distraction.by_anything or defines.distraction.by_enemy)
@@ -35,6 +36,8 @@ local function init_storage()
   storage.robots = storage.robots or {}
   storage.squads = storage.squads or {}
   storage.open_guis = storage.open_guis or {}
+  storage.views = storage.views or {}
+  storage.reports = storage.reports or {}
 end
 
 local function distance(a, b)
@@ -66,6 +69,7 @@ local function register_frontline(entity)
 end
 
 local function close_frontline_gui(player_index)
+  storage.views[player_index] = nil
   local frame = storage.open_guis and storage.open_guis[player_index]
   if storage.open_guis then
     storage.open_guis[player_index] = nil
@@ -171,22 +175,6 @@ end
 
 -- ===== 前线 GUI =====
 
-local function gui_find(element, name)
-  if element.name == name then
-    return element
-  end
-  local children = element.children
-  if children then
-    for i = 1, #children do
-      local found = gui_find(children[i], name)
-      if found then
-        return found
-      end
-    end
-  end
-  return nil
-end
-
 local function stock_counts(inventory)
   local counts = {}
   for _, stack in pairs(inventory.get_contents()) do
@@ -196,57 +184,13 @@ local function stock_counts(inventory)
 end
 
 local function refresh_frontline_gui(player_index)
-  local frame = storage.open_guis[player_index]
-  if not (frame and frame.valid) then
-    storage.open_guis[player_index] = nil
-    return
-  end
-  local key = frame.tags and frame.tags.frontline
-  local fl = key and storage.frontlines[key]
-  if not (fl and fl.entity.valid) then
+  local frame, view = storage.open_guis[player_index], storage.views[player_index]
+  local fl = frame and frame.valid and storage.frontlines[frame.tags.frontline]
+  if not (fl and fl.entity.valid and view) then
     close_frontline_gui(player_index)
     return
   end
-  local counts = stock_counts(fl.entity.get_inventory(defines.inventory.chest))
-  for _, kind in ipairs(TYPE_ORDER) do
-    local need, stock = fl.caps[kind], counts["pacific-rim-" .. kind] or 0
-    local label = "pacific-rim.gui-cap-" .. kind
-    gui_find(frame, "pr-" .. kind .. "-label").caption = stock < need
-      and {label .. "-short", need, stock, need - stock} or {label, need, stock}
-    gui_find(frame, "pr-" .. kind .. "-minus").enabled = need > MIN_CAP
-    gui_find(frame, "pr-" .. kind .. "-plus").enabled = need < MAX_CAP
-  end
-  local state = fl.state
-  if fl.batch and not fl.finished and not (fl.core and fl.core.valid and fl.core.energy > 0) then
-    state = "unpowered"
-  end
-  gui_find(frame, "pr-status-label").caption = {"pacific-rim.gui-state-" .. state}
-  gui_find(frame, "pr-progress").value = fl.finished and 1 or (fl.core and fl.core.valid and fl.core.crafting_progress or 0)
-end
-
-local function build_frontline_gui(player, fl, key)
-  local frame = player.gui.relative.add{anchor = {gui = defines.relative_gui_type.container_gui, position = defines.relative_gui_position.right},type = "frame", name = GUI_FRAME_NAME, direction = "vertical"}
-  frame.tags = {frontline = key}
-  frame.caption = {"pacific-rim.gui-title"}
-
-  for _, type_key in ipairs(TYPE_ORDER) do
-    local row = frame.add{type = "flow", name = "pr-" .. type_key .. "-row", direction = "horizontal"}
-    row.add{type = "label", name = "pr-" .. type_key .. "-label", caption = {"pacific-rim.gui-cap-" .. type_key, fl.caps[type_key], 0}}
-    local minus = row.add{type = "button", name = "pr-" .. type_key .. "-minus", caption = "-"}
-    minus.tags = {frontline = key, action = "cap", kind = type_key, delta = -1}
-    local plus = row.add{type = "button", name = "pr-" .. type_key .. "-plus", caption = "+"}
-    plus.tags = {frontline = key, action = "cap", kind = type_key, delta = 1}
-  end
-
-  frame.add{type = "label", name = "pr-status-label", caption = {"pacific-rim.gui-state-gathering"}}
-  frame.add{type = "progressbar", name = "pr-progress", value = 0}
-  frame.add{type = "button", caption = {"pacific-rim.gui-modules"}, tags = {frontline = key, action = "modules"}}
-  frame.add{type = "label", name = "pr-hint-label", caption = {"pacific-rim.gui-close-hint"}}
-  local close = frame.add{type = "button", name = "pr-close-button", caption = {"pacific-rim.gui-close"}}
-  close.tags = {frontline = key, action = "close"}
-
-  storage.open_guis[player.index] = frame
-  refresh_frontline_gui(player.index)
+  panel.refresh(view, fl, stock_counts(fl.entity.get_inventory(defines.inventory.chest)))
 end
 
 local function refresh_open_guis()
@@ -417,7 +361,10 @@ local function deploy(fl, tick)
   end
   fl.spawner_blacklist = fl.spawner_blacklist or {}
   local target = find_nearest_spawner(entity.surface, entity.position, entity.force, tick, fl.spawner_blacklist)
-  if form_squad(members, fl.spawner_blacklist, target, tick) then return true end
+  if form_squad(members, fl.spawner_blacklist, target, tick) then
+    for key in pairs(members) do records.deploy(storage.robots[key], fl) end
+    return true
+  end
   rollback()
   return false
 end
@@ -464,6 +411,7 @@ local function process_robots(tick)
   for key, robot in pairs(storage.robots) do
     local entity = robot.entity
     if not (entity and entity.valid) then
+      records.retire(robot, false)
       damage.clear(robot)
       lighting.clear(robot)
       removed[#removed + 1] = key
@@ -563,6 +511,9 @@ script.on_configuration_changed(function()
     local entity = robot.entity
     robot.next_vision = robot.next_vision or game.tick
     robot.last_vision_tick = robot.last_vision_tick or game.tick
+    if entity.valid and (assigned[key] or robot.state == "in_squad" or robot.state == "attacking" or robot.idle_mode == "spawner") then
+      records.deploy(robot)
+    end
     if entity.valid and not assigned[key] then
       -- 部分旧存档保留了在队标记，但小队记录已丢失，重新组队而不复制机甲。
       if storage.squads[key] then
@@ -594,9 +545,10 @@ local function handle_built(event)
   register_frontline(event.entity)
 end
 
-local function handle_removed(event)
+local function handle_removed(event, died)
   local robot = storage.robots[event.entity.unit_number]
   if robot then
+    records.retire(robot, died)
     damage.clear(robot)
     lighting.clear(robot)
   end
@@ -612,7 +564,12 @@ on_event("on_entity_cloned", function(event)
 end)
 on_event("on_player_mined_entity", handle_removed)
 on_event("on_robot_mined_entity", handle_removed)
-on_event("on_entity_died", handle_removed)
+on_event("on_entity_died", function(event)
+  records.kill(event, is_hostile)
+  handle_removed(event, true)
+end)
+on_event("on_forces_merging", records.merge)
+on_event("on_player_removed", function(event) close_frontline_gui(event.player_index) end)
 on_event("script_raised_destroy", handle_removed)
 
 script.on_event(defines.events.on_gui_opened, function(event)
@@ -631,7 +588,8 @@ script.on_event(defines.events.on_gui_opened, function(event)
         fl = storage.frontlines[key]
       end
       if fl then
-        build_frontline_gui(player, fl, key)
+        panel.build(player, key)
+        refresh_frontline_gui(player.index)
       end
     end
   end
@@ -640,7 +598,7 @@ end)
 script.on_event(defines.events.on_gui_closed, function(event)
   local frame = storage.open_guis[event.player_index]
   if not (frame and frame.valid) then
-    storage.open_guis[event.player_index] = nil
+    close_frontline_gui(event.player_index)
     return
   end
   local entity = event.entity
@@ -669,7 +627,15 @@ script.on_event(defines.events.on_gui_click, function(event)
     return
   end
   if tags.action == "cap" and fl.caps[tags.kind] and (tags.delta == 1 or tags.delta == -1) then
-    fl.caps[tags.kind] = math.max(MIN_CAP, math.min(MAX_CAP, fl.caps[tags.kind] + tags.delta))
+    local step = event.control and MAX_CAP or event.shift and 5 or 1
+    fl.caps[tags.kind] = math.max(MIN_CAP, math.min(MAX_CAP, fl.caps[tags.kind] + tags.delta * step))
+    for index, other in pairs(storage.open_guis) do
+      if other.valid and other.tags.frontline == tags.frontline then refresh_frontline_gui(index) end
+    end
+    return
+  elseif tags.action == "scope" then
+    local view = storage.views[event.player_index]
+    view.global = not view.global
   elseif tags.action == "modules" then
     local core = ensure_core(fl)
     if core then game.get_player(event.player_index).opened = core end
@@ -771,6 +737,7 @@ commands.add_command("pacific-rim-spawn", {"pacific-rim.command-spawn-help"}, fu
     local unit = spawn_mech(player.surface, player.position, player.force, type_key)
     if not unit then break end
     members[unit.unit_number] = true
+    storage.robots[unit.unit_number].debug_spawn = true
     spawned = spawned + 1
   end
   if spawned > 0 then form_squad(members, {}, nil, game.tick) end
