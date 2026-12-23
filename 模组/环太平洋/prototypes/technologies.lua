@@ -13,9 +13,9 @@ data:extend({
     unit = {
       count = 50,
       ingredients = {
-        {type = "item", name = "automation-science-pack", amount = 1},
-        {type = "item", name = "logistic-science-pack", amount = 1},
-        {type = "item", name = "military-science-pack", amount = 1},
+        {"automation-science-pack", 1},
+        {"logistic-science-pack", 1},
+        {"military-science-pack", 1},
       },
       time = 30,
     },
@@ -32,9 +32,9 @@ data:extend({
     unit = {
       count = 75,
       ingredients = {
-        {type = "item", name = "automation-science-pack", amount = 1},
-        {type = "item", name = "logistic-science-pack", amount = 1},
-        {type = "item", name = "military-science-pack", amount = 2},
+        {"automation-science-pack", 1},
+        {"logistic-science-pack", 1},
+        {"military-science-pack", 2},
       },
       time = 30,
     },
@@ -51,10 +51,10 @@ data:extend({
     unit = {
       count = 100,
       ingredients = {
-        {type = "item", name = "automation-science-pack", amount = 1},
-        {type = "item", name = "logistic-science-pack", amount = 1},
-        {type = "item", name = "military-science-pack", amount = 2},
-        {type = "item", name = "chemical-science-pack", amount = 1},
+        {"automation-science-pack", 1},
+        {"logistic-science-pack", 1},
+        {"military-science-pack", 2},
+        {"chemical-science-pack", 1},
       },
       time = 30,
     },

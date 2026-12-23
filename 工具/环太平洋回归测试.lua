@@ -1,0 +1,231 @@
+-- 在仓库根目录用 Lua 5.4 运行。仅模拟本测试用到的接口，不替代游戏内测试。
+local root = "模组/环太平洋/"
+package.path = root .. "?.lua;" .. package.path
+function table.deepcopy(t)
+  if type(t) ~= "table" then return t end
+  local copy = {}
+  for k, v in pairs(t) do copy[k] = table.deepcopy(v) end
+  return copy
+end
+
+local function weapon(ticks)
+  return {attack_parameters = {cooldown = ticks}}
+end
+
+data = {raw = {
+  ["assembling-machine"] = {["assembling-machine-2"] = {type = "assembling-machine"}},
+  unit = {["medium-biter"] = weapon(35)},
+  gun = {["submachine-gun"] = weapon(6), ["rocket-launcher"] = weapon(40)},
+  ammo = {["firearm-magazine"] = {ammo_type = {}}, rocket = {ammo_type = {}}},
+  module = {["speed-module"] = {category = "speed"}, ["efficiency-module"] = {category = "efficiency"}},
+  explosion = {explosion = {}},
+}}
+function data:extend(list)
+  for _, prototype in ipairs(list) do
+    local kind, name = prototype.type, prototype.name
+    self.raw[kind] = self.raw[kind] or {}
+    assert(not self.raw[kind][name], "重复原型 " .. name)
+    self.raw[kind][name] = prototype
+  end
+end
+require("data")
+require("data-final-fixes")
+local prefix = "pacific-rim-"
+local models = {"gpt", "claude", "deepseek"}
+local function recipe(name, category)
+  local r = assert(data.raw.recipe[prefix .. name])
+  assert(not r.category and #r.categories == 1 and r.categories[1] == category, r.name)
+end
+recipe("frontline", "advanced-crafting")
+recipe("deployment", prefix .. "deployment")
+for _, model in ipairs(models) do
+  recipe(model, "electromagnetics")
+  local unit = data.raw.unit[prefix .. model .. "-mech"]
+  assert(unit.ai_settings.destroy_when_commands_fail == false and not unit.ai_settings.allow_try_return_to_spawner)
+  for _, flag in ipairs(unit.flags) do assert(flag ~= "placeable-hostile") end
+end
+local unlocked = {}
+for _, name in ipairs({"pacific-rim", prefix .. "claude", prefix .. "deepseek"}) do
+  local technology = data.raw.technology[name]
+  for _, item in ipairs(technology.unit.ingredients) do
+    assert(#item == 2 and type(item[1]) == "string" and item[2] > 0, name)
+  end
+  for _, effect in ipairs(technology.effects) do
+    assert(data.raw.recipe[effect.recipe].enabled == false)
+    unlocked[effect.recipe] = true
+  end
+end
+for _, name in ipairs({"frontline", "gpt", "claude", "deepseek"}) do assert(unlocked[prefix .. name]) end
+print("通过：三项科技、四个解锁、五个配方和机甲原型")
+
+local events = {}
+storage = {}
+defines = {
+  events = setmetatable({}, {__index = function(_, key) return key end}),
+  inventory = {chest = 1}, command = {stop = 1, attack = 2}, distraction = {by_anything = 1},
+  relative_gui_type = {container_gui = 1}, relative_gui_position = {right = 1},
+}
+script = {
+  on_init = function(fn) events.init = fn end,
+  on_configuration_changed = function(fn) events.change = fn end,
+  on_event = function(key, fn) events[key] = fn end,
+}
+commands = {add_command = function() end}
+rendering = {draw_animation = function(t)
+  assert(data.raw.animation[t.animation])
+  t.valid = true
+  t.destroy = function() t.valid = false end
+  return t
+end}
+
+local widgets = {}
+local function widget(t)
+  t.valid, t.children = true, {}
+  if t.name then widgets[t.name] = t end
+  t.destroy = function() t.valid = false end
+  t.add = function(child)
+    table.insert(t.children, widget(child))
+    return child
+  end
+  return t
+end
+local player = {index = 1, gui = {relative = widget({})}}
+local inventory = {}
+for i, model in ipairs(models) do
+  inventory[i] = {name = prefix .. model, count = 50, valid_for_read = true, quality = {name = "normal"}}
+end
+inventory[1].count = 49
+inventory[4] = {name = prefix .. "gpt", count = 0, valid_for_read = false, quality = {name = "rare"}}
+inventory.get_contents = function()
+  local contents = {}
+  for _, slot in ipairs(inventory) do
+    if slot.count > 0 then
+      table.insert(contents, {name = slot.name, count = slot.count, quality = slot.quality.name})
+    end
+  end
+  return contents
+end
+
+local charts, dropped, units, capacity, uid = 0, 0, 0, 149, 100
+local friendly, enemy, truce = {}, {}, {}
+local force = {
+  get_friend = function(other) return other == friendly end,
+  get_cease_fire = function(other) return other == truce end,
+  chart = function() charts = charts + 1 end,
+}
+local surface = {index = 1, darkness = 0}
+local front = {
+  name = prefix .. "frontline", position = {x = 0, y = 0}, unit_number = 1, surface = surface,
+  valid = true, health = 2000, max_health = 2000, force = force, get_inventory = function() return inventory end,
+}
+local function nest(id, x, owner)
+  return {valid = true, unit_number = id, position = {x = x, y = 0}, force = owner, health = 100}
+end
+local near, far = nest(10, 75, enemy), nest(11, 600, enemy)
+local scans = 0
+surface.find_entities_filtered = function(filter)
+  if filter.name then return {front} end
+  assert(filter.type == "unit-spawner")
+  local list = {nest(2, 1, friendly), nest(3, 2, truce), near}
+  if not filter.radius then
+    scans = scans + 1
+    table.insert(list, far)
+  end
+  return list
+end
+surface.find_non_colliding_position = function(_, pos)
+  if units < capacity then return pos end
+end
+surface.spill_item_stack = function(spec) dropped = dropped + spec.stack.count end
+surface.create_unit_group = function(group)
+  group.valid, group.surface = true, surface
+  group.add_member = function(unit) unit.commandable.parent_group = group end
+  group.set_command = function(command) group.command = command end
+  return group
+end
+surface.create_entity = function(t)
+  t.surface, t.valid = surface, true
+  if t.name == prefix .. "deployer" then
+    t.energy, t.products_finished, t.crafting_progress = 0, 0, 0
+    return setmetatable(t, {__newindex = function(obj, key, value)
+      assert(key ~= "active", "Factorio 2.1 的 active 只读")
+      rawset(obj, key, value)
+    end})
+  end
+  units, uid = units + 1, uid + 1
+  t.unit_number, t.commandable, t.health, t.max_health = uid, {}, 100, 100
+  t.destroy = function() t.valid, units = false, units - 1 end
+  return t
+end
+game = {surfaces = {surface}, tick = 0, get_player = function() return player end}
+require("control")
+local function tick(n)
+  game.tick = n
+  events.on_tick{tick = n}
+end
+events.init()
+local fl = storage.frontlines[1]
+fl.caps = {gpt = 50, claude = 50, deepseek = 50}
+events.on_gui_opened{entity = front, player_index = 1}
+tick(30)
+assert(fl.core.disabled_by_script and not fl.batch and inventory[1].count == 49)
+assert(widgets["pr-gpt-label"].caption[4] == 1 and not widgets["pr-gpt-plus"].enabled)
+inventory[4].valid_for_read, inventory[4].count = true, 1
+tick(60)
+assert(not fl.core.disabled_by_script and #fl.batch == 4 and #inventory.get_contents() == 0)
+assert(widgets["pr-status-label"].caption[1] == "pacific-rim.gui-state-unpowered")
+fl.core.energy, fl.core.crafting_progress = 100, 0.5
+tick(90)
+assert(widgets["pr-progress"].value == 0.5 and fl.phase == "work")
+assert(widgets["pr-status-label"].caption[1] == "pacific-rim.gui-state-deploying")
+events.on_gui_click{player_index = 1, element = widgets["pr-gpt-minus"]}
+assert(fl.caps.gpt == 49 and fl.batch[1].count + fl.batch[2].count == 50)
+events.change()
+assert(fl.core.crafting_progress == 0.5 and not fl.core.disabled_by_script)
+fl.core.products_finished = 1
+tick(105)
+assert(fl.finished and fl.core.disabled_by_script and units == 0 and not next(storage.robots))
+capacity = 150
+tick(210)
+assert(units == 0)
+tick(225)
+assert(units == 150 and not fl.batch and scans == 0)
+local rare = 0
+for _, robot in pairs(storage.robots) do
+  if robot.entity.quality == "rare" then rare = rare + 1 end
+end
+assert(rare == 1)
+local key, squad = next(storage.squads)
+assert(squad.group.command.target == near)
+assert(charts > 0 and charts < 50)
+for n = 240, 270, 15 do tick(n) end
+assert(charts == 150)
+print("通过：缺料、断电、升级保留批次、部署回滚、150 台混合品质重试和分批探图")
+
+tick(3825)
+assert(squad.target == far and scans == 1)
+far.valid = false
+tick(3840)
+assert(not squad.target and squad.group.command.type == defines.command.stop)
+tick(5640)
+assert(squad.target == near)
+squad.group.valid = false
+tick(5655)
+assert(squad.group.valid and squad.group.command.target == near)
+local orphan = next(squad.members)
+if orphan == key then orphan = next(squad.members, orphan) end
+squad.members[orphan], squad.members[key] = nil, nil
+storage.robots[orphan].next_vision = nil
+events.change()
+events.change()
+assert(storage.squads[orphan].members[orphan] and units == 150)
+assert(storage.squads[key] == squad and squad.members[key])
+tick(5670)
+assert(storage.squads[orphan].target == near)
+print("通过：友军过滤、近距索敌、远距回退、超时换巢、等待重试和小队恢复")
+
+fl.core.valid = false
+fl.batch = {{name = prefix .. "gpt", quality = "rare", count = 2}}
+events.on_player_mined_entity{entity = front}
+assert(dropped == 2 and not storage.frontlines[1] and units == 150)
+print("通过：内部部署机失效后拆除前线退料，出击小队保留")

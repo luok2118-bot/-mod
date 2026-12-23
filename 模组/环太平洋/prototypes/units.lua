@@ -35,7 +35,7 @@ local function mech(name, model, attack_frames, max_health, speed, attack, colli
     name = name,
     icon = "__pacific-rim__/graphics/icons/" .. model .. ".png",
     icon_size = 64,
-    flags = {"placeable-hostile", "placeable-neutral", "player-creation", "not-flammable"},
+    flags = {"placeable-player", "player-creation", "not-flammable"},
     max_health = max_health,
     dying_explosion = "pacific-rim-" .. model .. "-explosion",
     corpse = "pacific-rim-" .. model .. "-remnants",
@@ -47,12 +47,11 @@ local function mech(name, model, attack_frames, max_health, speed, attack, colli
     vision_distance = 30,
     movement_speed = speed,
     distance_per_frame = 0.18,
-    pollution_to_join_attack = 0,
     distraction_cooldown = 300,
     run_animation = run,
     ai_settings = {
-      destroy_when_commands_finished = false,
-      require_command = true,
+      destroy_when_commands_fail = false,
+      allow_try_return_to_spawner = false,
     },
   }
 end

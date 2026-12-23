@@ -3,7 +3,7 @@ data:extend({
   {
     type = "recipe",
     name = "pacific-rim-frontline",
-    category = "basic-crafting",
+    categories = {"advanced-crafting"},
     energy_required = 10,
     ingredients = {
       {type = "item", name = "processing-unit", amount = 10},
@@ -19,7 +19,7 @@ data:extend({
   {
     type = "recipe",
     name = "pacific-rim-gpt",
-    category = "electromagnetics",
+    categories = {"electromagnetics"},
     energy_required = 10,
     ingredients = {
       {type = "item", name = "steel-plate", amount = 10},
@@ -36,7 +36,7 @@ data:extend({
   {
     type = "recipe",
     name = "pacific-rim-claude",
-    category = "electromagnetics",
+    categories = {"electromagnetics"},
     energy_required = 12,
     ingredients = {
       {type = "item", name = "steel-plate", amount = 8},
@@ -54,7 +54,7 @@ data:extend({
   {
     type = "recipe",
     name = "pacific-rim-deepseek",
-    category = "electromagnetics",
+    categories = {"electromagnetics"},
     energy_required = 15,
     ingredients = {
       {type = "item", name = "steel-plate", amount = 8},
@@ -75,7 +75,7 @@ data:extend({
   {
     type = "recipe",
     name = "pacific-rim-deployment",
-    category = "pacific-rim-deployment",
+    categories = {"pacific-rim-deployment"},
     energy_required = 10,
     ingredients = {},
     results = {},

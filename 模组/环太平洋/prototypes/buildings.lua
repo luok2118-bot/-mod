@@ -15,7 +15,7 @@ data:extend({
     name = "pacific-rim-frontline",
     icon = "__pacific-rim__/graphics/icons/frontline.png",
     icon_size = 64,
-    flags = {"placeable-neutral", "placeable-player", "player-creation"},
+    flags = {"placeable-player", "player-creation"},
     minable = {mining_time = 1, result = "pacific-rim-frontline"},
     max_health = 2000,
     dying_explosion = "pacific-rim-frontline-explosion",
