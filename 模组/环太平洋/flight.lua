@@ -92,7 +92,7 @@ end
 
 local function clear(id,robot,f,landed)
   for _,obj in pairs(f.layers) do if obj.valid then obj.destroy() end end
-  if not landed and f.wash.valid then f.wash.destroy() end
+  if not landed and f.wash and f.wash.valid then f.wash.destroy() end
   storage.flights[id]=nil
   if robot then
     robot.flight,robot.next_visual,robot.watch=nil,0,nil
@@ -119,11 +119,16 @@ local function occupied(squad,id,q)
   return false
 end
 
-function flight.try(robot,squad,tick,goal,block)
+local function lift(f,e)
+  f.wash=cloud(e,"wash",f.from,f.duration+48)
+  e.surface.play_sound{path=prefix.."lift",position=f.from}
+end
+
+function flight.try(robot,squad,tick,goal,block,wave,slot,view)
   local e=robot.entity
   local p=e.position
   local w=robot.watch
-  if not (w and w.obstructed and tick-w.obstructed>=60) or robot.flight
+  if not (w and w.obstructed and tick-w.obstructed>=(wave and 15 or 60)) or robot.flight
     or tick<(robot.jump_after or 0)
     or not safe(robot,squad,tick) then
     robot.crossing=nil
@@ -132,10 +137,10 @@ function flight.try(robot,squad,tick,goal,block)
   block=block or ground.barrier(e,goal)
   if not block or block.clear then robot.crossing=nil return false end
   -- 每台机甲必须独立确认自己脚下的障碍、对岸和航程。队友只影响落脚间距。
-  local q,probe=ground.landing(e,goal,function() return false end,robot.previous_jump,robot.crossing,block)
-  if q and occupied(squad,e.unit_number,q) then
-    q=ground.slot(e,q,goal,function(point) return occupied(squad,e.unit_number,point) end,block)
-  end
+  local q,probe=ground.landing(e,goal,function() return false end,robot.previous_jump,robot.crossing,block,view,wave)
+  local function taken(point) return occupied(squad,e.unit_number,point) end
+  if q and wave then q=ground.berth(e,q,goal,taken,block,wave,slot) or q end
+  if q and taken(q) then q=ground.slot(e,q,goal,taken,block) end
   robot.crossing=probe
   if not q then
     robot.flight_result=probe and "survey" or "no-landing"
@@ -154,8 +159,13 @@ function flight.try(robot,squad,tick,goal,block)
   f.duration=math.max(HALF*2,math.ceil(f.distance/.16))
   robot.flight,storage.flights[f.id]=f,f
   robot.jump_after,robot.flight_result=tick+120,"lift"
-  f.wash=cloud(e,"wash",p,f.duration+48)
-  e.surface.play_sound{path=prefix.."lift",position=p}
+  if wave then
+    -- 预约同时生效，喷流和机身创建分摊到 10 帧，避免同帧生成数百个渲染对象。
+    f.start=tick+wave.count%10
+    f.horizon=24
+    wave.count=wave.count+1
+  end
+  if f.start==tick then lift(f,e) end
   return true
 end
 
@@ -169,12 +179,14 @@ function flight.step(tick)
       or squad.target~=f.target or (e.position.x-f.from.x)^2+(e.position.y-f.from.y)^2>.25
       or not safe(robot,squad,tick) then
       clear(id,robot,f,false)
+    elseif not f.wash then
+      if tick>=f.start then lift(f,e) end
     elseif frame>=f.duration then
       local ok=ground.recheck(e,f.to) and e.teleport(f.to,nil,false,false,defines.build_check_type.script)
       clear(id,robot,f,ok)
       if ok then
         robot.jump_after,robot.previous_jump,robot.flight_result=tick+COOLDOWN,f.from,"land"
-        robot.phase,robot.last_pos,robot.bypass_until=0,nil,tick+180
+        robot.phase,robot.last_pos,robot.bypass_until=0,nil,not f.horizon and tick+180 or nil
         robot.stranded,robot.obstacle_at=nil,nil
         if squad.formation and squad.formation.guide==id then squad.formation=nil end
         squad.next_audit=0
@@ -185,7 +197,7 @@ function flight.step(tick)
       -- 巡航转入下降前复核一次，提前 32 帧平滑改降；最终触地仍需重新核验。
       if f.duration>64 and frame==f.duration-HALF-1 and not ground.recheck(e,f.to) then
         local goal=squad.target.position
-        local block=ground.barrier(e,goal)
+        local block=ground.barrier(e,goal,nil,f.horizon)
         local alt=block and ground.slot(e,f.to,goal,function(q) return occupied(squad,id,q) end,block)
         if alt then
           f.turn={frame=frame,x=alt.x-f.to.x,y=alt.y-f.to.y}

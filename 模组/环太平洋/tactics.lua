@@ -30,6 +30,8 @@ function tactics.observe(squad,contacts,tick,hostile)
         else t.vx,t.vy=.35*t.vx+.65*x,.35*t.vy+.65*y end
       end
       t.e,t.pos,t.seen=e,p,tick
+      t.x,t.y=p.x+t.vx*30,p.y+t.vy*30
+      t.radius=e.type=="turret" and 26 or e.name:find("spitter",1,true) and 15 or 6
       tracks[id]=t
     end
   end
@@ -50,9 +52,10 @@ function tactics.danger(board,p)
   local cost=0
   for _,t in pairs(board and board.tracks or {}) do
     if t.e.valid then
-      local x,y=t.pos.x+t.vx*30-p.x,t.pos.y+t.vy*30-p.y
-      local radius=t.e.type=="turret" and 26 or t.e.name:find("spitter",1,true) and 15 or 6
-      cost=cost+max(0,1-sqrt(x*x+y*y)/radius)^2*12
+      local x,y=t.x-p.x,t.y-p.y
+      local radius=t.radius
+      local d=x*x+y*y
+      if d<radius*radius then cost=cost+(1-sqrt(d)/radius)^2*12 end
     end
   end
   for _,acid in pairs(board and board.acid or {}) do
@@ -79,18 +82,49 @@ end
 local function number(r) return r.entity.unit_number end
 local function by_number(a,b) return number(a)<number(b) end
 local function same(r,t) return r.nav and r.nav.target==t.e end
-local function score(r,t,board,guard)
+-- 每轮把预测威胁投影到三格网格，同一位置的所有投标共用一次计算。
+-- 精确的射程、距离和火力不量化，攻巢入口仍按实际位置检查。
+local function risks(board)
+  local data={}
+  for _,t in pairs(board.tracks) do
+    local x,y=t.x/3,t.y/3
+    local r=t.radius/3
+    for j=math.ceil(y-r),math.floor(y+r) do
+      local row=data[j] or {}
+      data[j]=row
+      for i=math.ceil(x-r),math.floor(x+r) do
+        local d=(i-x)^2+(j-y)^2
+        if d<r*r then row[i]=(row[i] or 0)+(1-sqrt(d)/r)^2*12 end
+      end
+    end
+  end
+  for _,acid in pairs(board.acid or {}) do
+    if acid.valid then
+      local p=acid.position
+      local x,y=p.x/3,p.y/3
+      for j=math.ceil(y-2),math.floor(y+2) do
+        local row=data[j] or {}
+        data[j]=row
+        for i=math.ceil(x-2),math.floor(x+2) do
+          row[i]=(row[i] or 0)+max(0,1-sqrt((x-i)^2+(y-j)^2)*.6)*40
+        end
+      end
+    end
+  end
+  return data
+end
+local function score(r,t,board,guard,field,pos,d)
   local model=r.type
-  local pos=r.entity.position
-  local d=mobility.range_distance(pos,t.e)
   local range=balance[model].range
   -- 射程内的有效火力优先于攻击射程外的高价值敌人。
   local value=-d+(d<=range and 2000 or 0)
   if d>range then
     -- 只影响尚未接触的进路排序。已有射界时绝不为躲避危险停火。
     local k=min(1,(d-range)/d)
-    local entry={x=pos.x+(t.pos.x-pos.x)*k,y=pos.y+(t.pos.y-pos.y)*k}
-    value=value-min(100,tactics.danger(board,entry))*(model=="gpt" and .12 or .55)
+    local x,y=pos.x+(t.pos.x-pos.x)*k,pos.y+(t.pos.y-pos.y)*k
+    local row=field[math.floor(y/3+.5)]
+    local danger=row and row[math.floor(x/3+.5)] or 0
+    value=value-min(100,danger)*(model=="gpt" and .12 or .55)
   end
   if same(r,t) then value=value+19 end
   if t.hit then value=value+12 end
@@ -100,8 +134,8 @@ local function score(r,t,board,guard)
     if t.hit and t.hit.rear then value=value+(guard and 260 or 64) end
     if guard then value=value-min(t.rear,40)*2 end
   else
-    local reserved=board.reserved[t.e.unit_number] or 0
-    local hp=t.e.health-reserved
+    local reserved=board.reserved[t.id] or 0
+    local hp=t.hp-reserved
     if t.primary then value=value+10 end
     if hp<=0 then value=value-230 end
     if model=="claude" then
@@ -148,16 +182,16 @@ local function reserve(board,r,t,tick)
 end
 
 -- 分层匹配。近战的独立席位不能被远程占走。只有没有新目标可拦时才叠加包夹席位。
-local function intercept(infantry,threats,board)
+local function intercept(infantry,threats,board,field)
   local n,k=#infantry,#threats
   if n==0 or k==0 then return {} end
   local cost={}
   for i,r in ipairs(infantry) do
-    local row={}
-    for j=1,k*math.ceil(n/k) do
-      local t=threats[(j-1)%k+1]
-      row[j]=math.floor((j-1)/k)*500-score(r,t,board,false)
+    local row,pos={},r.entity.position
+    for j,t in ipairs(threats) do
+      row[j]=-score(r,t,board,false,field,pos,dist(pos,t.pos))
     end
+    for j=k+1,k*math.ceil(n/k) do row[j]=row[j-k]+500 end
     cost[i]=row
   end
   local plan={}
@@ -185,20 +219,23 @@ function tactics.plan(cell,threats,tick)
   table.sort(threats,function(a,b) return a.e.unit_number<b.e.unit_number end)
   local center=rear>0 and {x=x/rear,y=y/rear}
   for _,t in ipairs(threats) do predict(t,board.tracks[t.e.unit_number],center) end
-  local matches=intercept(infantry,threats,board)
+  local field=risks(board)
+  local matches=intercept(infantry,threats,board,field)
   local orders={}
   local objective=cell.target
   local nest=objective and objective.valid and objective.type=="unit-spawner" and
     {e=objective,pos=objective.position,intercept=objective.position,heavy=true,nest=true,
+      id=objective.unit_number,hp=objective.health,
       closest=math.huge,rear=math.huge,urgency=0}
   local function select(r,role)
-    local key=number(r)
+    local key,pos=number(r),r.entity.position
     local best,high,can_fire=nil,-math.huge,false
     local function bid(t)
-      local inside=mobility.range_distance(r.entity.position,t.e)<=balance[r.type].range
+      local d=t.nest and mobility.range_distance(pos,t.e) or dist(pos,t.pos)
+      local inside=d<=balance[r.type].range
       if can_fire and not inside then return end
       if inside and not can_fire then can_fire,high=true,-math.huge end
-      local value=score(r,t,board,r==guard)
+      local value=score(r,t,board,r==guard,field,pos,d)
       if t==matches[key] then value=value+450 end
       -- 已预计发射的火箭不能让同一台机甲在装填中反复切换目标。
       if r.type=="deepseek" and same(r,t) and tick<(r.salvo_at or 0) then value=value+620 end

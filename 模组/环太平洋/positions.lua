@@ -64,7 +64,7 @@ end
 
 -- 在靠近本队的一侧沿弧线分配不同进攻入口。先看真实地形与危险，再按同排
 -- 到达代价分派。没有合法入口时保留直攻，绝不为了包围而绕到巢后。
-function positions.deploy(squad,f,tick)
+function positions.deploy(squad,f,tick,view)
   if f.gates and tick<f.gate_tick then return end
   f.gates,f.gate_tick={},tick+120
   if f.target.type~="unit-spawner" or #f.slots<3 then return end
@@ -91,7 +91,7 @@ function positions.deploy(squad,f,tick)
       local c,s=math.cos(angle),math.sin(angle)
       local q={x=center.x-radius*(fx*c-fy*s),y=center.y-radius*(fy*c+fx*s)}
       local e=row[1].entity
-      if not e.surface.entity_prototype_collides(e.name,q,false) then
+      if not ground.blocked(e,q,view) then
         spots[#spots+1]={pos=q,hazard=tactics.danger(squad.tactics,q)}
       end
     end
@@ -103,7 +103,7 @@ function positions.deploy(squad,f,tick)
       cost[i]={}
       for j,spot in ipairs(spots) do
         local length=dist(p,spot.pos)
-        local penalty=ground.barrier(e,spot.pos,nil,length) and 15 or 0
+        local penalty=not f.rows and ground.barrier(e,spot.pos,nil,length,view) and 15 or 0
         cost[i][j]=length+penalty+spot.hazard*(kind=="gpt" and .1 or .8)
       end
       -- 代价过高时直接向巢推进。为每人留一个互不冲突的后备席位。
@@ -115,12 +115,12 @@ function positions.deploy(squad,f,tick)
   end
 end
 
-function positions.gate(f,robot,d)
+function positions.gate(f,robot,d,view)
   local q=f.gates and f.gates[robot.entity.unit_number]
   if not q or d<=max(7,balance[robot.type].range+4) or d>55
-    or robot.solo or robot.braced or (robot.nav and (robot.nav.attack or robot.nav.request
+    or robot.solo or robot.braced or (robot.nav and (robot.nav.attack or robot.nav.planning or robot.nav.request
       or robot.nav.waypoints)) then return end
   local p=robot.entity.position
-  if dist(p,q)>1.5 and dist(p,q)<d and not ground.barrier(robot.entity,q,nil,d) then return q end
+  if dist(p,q)>1.5 and dist(p,q)<d and not ground.barrier(robot.entity,q,nil,d,view) then return q end
 end
 return positions

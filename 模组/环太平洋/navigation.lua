@@ -132,7 +132,7 @@ function navigation.terrain(unit, origin, size, stride, avoid, want_clear)
 end
 
 local offsets = {{1,0},{0,1},{-1,0},{0,-1},{1,1},{-1,1},{-1,-1},{1,-1}}
-function navigation.plan(unit, goal, radius, attempt, avoid)
+function navigation.begin(unit, goal, radius, attempt, avoid)
   local p = unit.position
   local origin = {x=floor(p.x*2+.5)/2,y=floor(p.y*2+.5)/2}
   local size = min(72, 32 + (attempt-1)*16)
@@ -143,8 +143,24 @@ function navigation.plan(unit, goal, radius, attempt, avoid)
   local start = {x=0, y=0, id=0, g=0, h=octile(gx,gy), f=octile(gx,gy)}
   push(heap, start)
   best[0] = 0
-  local finish, frontier, nearest
+  return {origin=origin, size=size, stride=stride, radius=radius, blocked=blocked, cost=cost,
+    clear=clear, gx=gx, gy=gy, heap=heap, best=best, closed=closed, start=start}
+end
+
+-- 可跨 tick 的搜索只保存数值和普通表。用固定出堆次数分帧，联机时不读取本机时钟。
+function navigation.advance(s,quota)
+  local origin,size,stride,radius=s.origin,s.size,s.stride,s.radius
+  local blocked,cost,clear=s.blocked,s.cost,s.clear
+  local gx,gy,heap,best,closed,start=s.gx,s.gy,s.heap,s.best,s.closed,s.start
+  local finish,frontier,nearest=nil,s.frontier,s.nearest
   while #heap > 0 do
+    if quota then
+      if quota<=0 then
+        s.frontier,s.nearest=frontier,nearest
+        return nil,"pending"
+      end
+      quota=quota-1
+    end
     local n = pop(heap)
     if frontier and n.f >= frontier.f then break end
     if not closed[n.id] then
@@ -181,7 +197,7 @@ function navigation.plan(unit, goal, radius, attempt, avoid)
   end
   -- 近处封闭目标不能把队员引到视窗外。先尝试扩大搜索，再交给战略超时重新选巢。
   if not finish and max(abs(gx),abs(gy))<size then
-    if size < 72 and frontier then return navigation.plan(unit,goal,radius,attempt+1,avoid) end
+    if size < 72 and frontier then return nil,"expand" end
     return
   end
   finish = finish or frontier or (nearest and nearest.h < start.h-4 and nearest)
@@ -195,6 +211,15 @@ function navigation.plan(unit, goal, radius, attempt, avoid)
     child, finish = finish, finish.parent
   end
   for i=#reverse,1,-1 do points[#points+1]=reverse[i] end
+  return points
+end
+
+function navigation.plan(unit,goal,radius,attempt,avoid)
+  local points,status
+  repeat
+    points,status=navigation.advance(navigation.begin(unit,goal,radius,attempt,avoid))
+    attempt=attempt+1
+  until status~="expand"
   return points
 end
 

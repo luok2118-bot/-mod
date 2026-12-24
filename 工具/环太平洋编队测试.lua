@@ -106,7 +106,8 @@ run(180)
 local follower=storage.robots[team.formation.slots[2].key]
 follower.nav.failed=true
 run(15)
-assert(not follower.nav.station and follower.bypass_until and team.formation.narrow_until)
+assert(not follower.nav.station and follower.bypass_until)
+assert(not team.formation.narrow_until and team.formation.width==1,"单台跟随失败不能迫使全队排成纵列")
 run(390)
 assert(follower.nav.station)
 print("通过：单机受阻后绕开队位，恢复跟队")

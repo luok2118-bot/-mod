@@ -80,7 +80,7 @@ function mobility.stop(robot, reset)
     local level = tonumber(unit.name:match("%-c(%d+)$")) or 0
     robot.cruise = upgrades.stats(robot.type, balance[robot.type], 0, level).speed
     robot.phase,robot.role,robot.intercept,robot.lane = 0,nil,nil,nil
-    robot.station,robot.exhausted,robot.yielded=nil,nil,nil
+    robot.station,robot.exhausted,robot.yielded,robot.crowded,robot.wide=nil,nil,nil,nil,nil
   end
   if not reset and not robot.nav then return end
   cancel(robot)
@@ -98,7 +98,7 @@ end
 -- 不直接命令全队冲锋。等待编队、待命和正常寻路退避均不受影响。
 function mobility.audit(robot, tick)
   local nav = robot.nav
-  if not nav or nav.retry or nav.failed or tick < (robot.check_at or 0) then return end
+  if not nav or nav.planning or nav.retry or nav.failed or tick < (robot.check_at or 0) then return end
   robot.check_at = tick + 120
   local e = robot.entity
   if nav.request then
@@ -182,11 +182,91 @@ local function route(nav, points, local_route)
   nav.destination = nav.target.position
 end
 
+local function request(unit,nav,tick)
+  local p=unit.position
+  nav.progress=tick
+  nav.request = unit.surface.request_path{
+    bounding_box = unit.prototype.collision_box, collision_mask = unit.prototype.collision_mask,
+    start = p, goal = nav.target.position, radius = nav.radius,
+    force = unit.force, can_open_gates = true, entity_to_ignore = unit,
+    path_resolution_modifier = 1, pathfind_flags = flags,
+  }
+  storage.paths[nav.request] = unit.unit_number
+end
+
+-- 同一批机甲集体报错时，原生请求和局部搜索分开排队。队列只调度工作量，
+-- 不共享目标和结果。导航表身份变化即取消，不能让迟到的路线覆盖战斗或起飞。
+local function enqueue(robot,nav,native)
+  if nav.planning then return end
+  local name=native and "route_requests" or "local_searches"
+  local q=storage[name] or {first=1,last=0}
+  storage[name]=q
+  q.last=q.last+1
+  q[q.last]={id=robot.entity.unit_number,nav=nav}
+  nav.planning=true
+end
+
+local function next_job(name)
+  local q=storage[name]
+  if not q then return end
+  while q.first<=q.last do
+    local job=q[q.first]
+    local r=storage.robots[job.id]
+    local nav=job.nav
+    if r and r.nav==nav and nav.planning and nav.target.valid and r.entity.valid
+      and not (r.flight or r.engaged or nav.attack) then return q,job,r end
+    nav.planning=nil
+    q[q.first],q.first=nil,q.first+1
+  end
+  storage[name]=nil
+end
+
+function mobility.work(tick)
+  for _=1,2 do
+    local q,job,r=next_job("route_requests")
+    if not q then break end
+    q[q.first],q.first=nil,q.first+1
+    job.nav.planning=nil
+    request(r.entity,job.nav,tick)
+  end
+  local q,job,r=next_job("local_searches")
+  if not q then return end
+  local nav=job.nav
+  if not job.search then
+    job.goal=nav.target.position
+    job.search=navigation.begin(r.entity,job.goal,nav.radius,nav.attempt,nav.avoid)
+  end
+  local points,status=navigation.advance(job.search,240)
+  if status=="pending" then return end
+  if status=="expand" then
+    nav.attempt,job.search=nav.attempt+1,nil
+    return
+  end
+  q[q.first],q.first=nil,q.first+1
+  nav.planning,nav.progress=nil,tick
+  if points and distance(job.goal,nav.target.position)<6 and distance(job.search.origin,r.entity.position)<3 then
+    route(nav,points,true)
+  else
+    nav.retry=tick+45
+  end
+end
+
+function mobility.detour(r,target,tick,attempt,avoid)
+  if r.flight or mobility.locked(r) or r.nav and (r.nav.request or r.nav.planning or r.nav.attack) then return end
+  cancel(r)
+  local nav={target=target,radius=3,attempt=attempt,avoid=avoid,pace=1,progress=tick}
+  r.nav,r.last_pos=nav,r.entity.position
+  storage.moving[r.entity.unit_number]=true
+  enqueue(r,nav,false)
+  return true
+end
+
 -- 保留最近几个失败点。半格 A* 只用于脱离堵区，全程寻路交回原生寻路器。
 local function escape(robot, nav, tick)
   local e = robot.entity
   nav.attempt = (nav.attempt or 0) + 1
   if not e.surface.find_tiles_filtered then return false end
+  if robot.crowded then enqueue(robot,nav,false) return true end
   local points = navigation.plan(e, nav.target.position, nav.radius, nav.attempt, nav.avoid)
   if not points then return false end
   route(nav, points, true)
@@ -214,13 +294,8 @@ local function reroute(robot, nav, tick)
   command(robot, {type = defines.command.stop})
   if repeated and not nav.busy and escape(robot,nav,tick) then return end
   nav.busy = nil
-  nav.request = unit.surface.request_path{
-    bounding_box = unit.prototype.collision_box, collision_mask = unit.prototype.collision_mask,
-    start = p, goal = nav.target.position, radius = nav.radius,
-    force = unit.force, can_open_gates = true, entity_to_ignore = unit,
-    path_resolution_modifier = 1, pathfind_flags = flags,
-  }
-  storage.paths[nav.request] = unit.unit_number
+  if robot.crowded then enqueue(robot,nav,true)
+  else request(unit,nav,tick) end
 end
 
 function mobility.finished(event)
@@ -265,7 +340,7 @@ function mobility.failed(event)
   if event.was_distracted or event.result ~= defines.behavior_result.fail then return end
   local robot = storage.robots[event.unit_number]
   local nav = robot and robot.nav
-  if nav and not nav.request and not nav.retry then nav.failed = true end
+  if nav and not (nav.request or nav.retry or nav.planning) then nav.failed = true end
 end
 
 -- 单机脱困的局部路点与正常寻路共用执行器，战斗仍可随时接管。
@@ -320,7 +395,8 @@ function mobility.follow(robot, target, point, tick, pace, tactical, side)
   -- 让路横移小于普通队位的重发阈值，车道改变时也要立即执行。
   local switch=nav.side~=side
   nav.side=side
-  if not nav.goal or switch or distance(nav.goal,point) >= 2.4 or
+  local threshold=robot.wide and not side and 4.4 or 2.4
+  if not nav.goal or switch or distance(nav.goal,point) >= threshold or
     (distance(p,nav.goal) < 1.25 and distance(nav.goal,point) > .6) then
     move(robot,nav,point,.5,tick)
   end
@@ -333,7 +409,7 @@ function mobility.shared(robot, target, points, tick, pace)
   if not (points and #points > 0) or robot.exhausted==points then return false end
   local unit, nav = robot.entity, robot.nav
   local pos = unit.position
-  if nav and (nav.request or nav.attack) then return false end
+  if nav and (nav.request or nav.planning or nav.attack) then return false end
   if not nav or nav.target ~= target or nav.station or nav.shared ~= points then
     cancel(robot)
     nav = {target = target, radius = math.max(3, balance[robot.type].range - 1),
@@ -400,7 +476,8 @@ function mobility.pursue(robot, target, tick, pace)
   nav.pace = pace or 1
   -- 在射程边缘提前交接给原生武器。小幅拉开时保持攻击命令，不来回切换寻路。
   local close = d <= range
-  if close and not nav.attack then nav.retry, nav.failed = nil, nil end
+  if close and not nav.attack then nav.retry, nav.failed, nav.planning = nil, nil, nil end
+  if nav.planning then return end
   if nav.attack and nav.failed and d<=range+.5 then fire(robot,nav,tick) return end
   if close or (not (nav.request or nav.waypoints or nav.retry) and d <= nav.radius + 2)
     or (nav.attack and d <= nav.radius + 5) then

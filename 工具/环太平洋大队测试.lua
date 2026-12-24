@@ -1,0 +1,324 @@
+-- 在仓库根目录用 Lua 5.4 运行。仅测脚本和合成几何，时间不包含游戏的原生寻路与渲染。
+-- 用同一驱动对比旧版时，首个参数指定模组目录。旧版只报告指标。
+local old=arg and arg[1]
+package.path=(old or "模组/环太平洋").."/?.lua;"..package.path
+defines={command={go_to_location=1,stop=2,attack=3},distraction={none=0},behavior_result={fail=1},
+  build_check_type={script=1}}
+local formation=require("formation")
+local mobility=require("mobility")
+local flight=require("flight")
+local encounter=require("encounter")
+local navigation=require("navigation")
+local function p(x,y) return {x=x,y=y or 0} end
+local function box(l,t,r,b) return {left_top=p(l,t),right_bottom=p(r,b)} end
+local function distance(a,b) return math.sqrt((a.x-b.x)^2+(a.y-b.y)^2) end
+local function inside(q,b)
+  return q.x+.5>b.left_top.x and q.y+.5>b.left_top.y and q.x-.5<b.right_bottom.x and q.y-.5<b.right_bottom.y
+end
+local force={name="player",get_friend=function() return false end,get_cease_fire=function() return false end}
+local enemy={name="enemy"}
+local function hostile(_,f) return f==enemy end
+local surface={index=1}
+game={forces={force,enemy},tick=0}
+local proto={collision_box=box(-.5,-.5,.5,.5),collision_mask={layers={player=true}}}
+local squad,target,objects,bugs,units,stats,withAllies,water
+local function wall(l,t,r,b)
+  objects[#objects+1]={valid=true,type="wall",force=force,bounding_box=box(l,t,r,b)}
+end
+local function blocked(q)
+  for _,e in ipairs(objects) do if inside(q,e.bounding_box) then return true end end
+  if water and q.x+.5>water[1] and q.x-.5<water[2] then return true end
+end
+surface.entity_prototype_collides=function(_,q)
+  if blocked(q) then return true end
+  if withAllies then
+    for _,r in ipairs(units) do
+      local a=r.entity.position
+      if math.abs(a.x-q.x)<1 and math.abs(a.y-q.y)<1 then return true end
+    end
+  end
+  return false
+end
+surface.can_place_entity=function(q) return not surface.entity_prototype_collides(q.name,q.position) end
+surface.find_tiles_filtered=function(q)
+  stats.scans=stats.scans+1
+  local tiles={}
+  if water then
+    local a,b=q.area[1],q.area[2]
+    for x=math.max(water[1],math.floor(a[1])),math.min(water[2]-1,math.floor(b[1])) do
+      for y=math.floor(a[2]),math.floor(b[2]) do tiles[#tiles+1]={position=p(x,y)} end
+    end
+  end
+  return tiles
+end
+surface.find_entities_filtered=function(q)
+  if not q.collision_mask then return bugs end
+  return objects
+end
+surface.count_entities_filtered=function(q)
+  for _,b in ipairs(bugs) do if b.valid and distance(q.position,b.position)<=q.radius then return 1 end end
+  return 0
+end
+surface.request_path=function() stats.requests=stats.requests+1 return stats.requests end
+surface.play_sound=function() end
+local function render(q)
+  q.valid=true
+  q.destroy=function() q.valid=false end
+  return q
+end
+rendering={draw_animation=render,draw_light=render}
+local function reset(count,goal,model)
+  game.tick=0
+  storage={paths={},robots={},moving={},flights={},squads={}}
+  stats={scans=0,requests=0,orders=0,peak=0,total=0,flown=0,air=0,ground=0}
+  objects,bugs,units,withAllies,water={},{},storage.robots,false,nil
+  target={unit_number=909,valid=true,health=2000,position=p(goal or 300),surface=surface,type="unit-spawner",force=enemy}
+  squad={members={},target=target,zone={mode=5,revision=1},revision=1,progress_tick=0}
+  storage.squads[1]=squad
+  for i=1,count do
+    local kind=model or i<=count*.4 and "gpt" or i<=count*.7 and "claude" or "deepseek"
+    local e={unit_number=i,valid=true,type="unit",force=force,name="pacific-rim-"..kind.."-mech",health=300,max_health=300,
+      position=p(-math.floor((i-1)/6)*2.5,((i-1)%6-2.5)*2.5),surface=surface,commandable={},prototype=proto}
+    local r={entity=e,type=kind,squad_key=1}
+    units[i],squad.members[i]=r,true
+    e.commandable.set_command=function(c)
+      stats.orders=stats.orders+1
+      e.commandable.command=c
+    end
+    e.teleport=function(q)
+      assert(not blocked(q))
+      e.position=q
+      stats.ground=stats.ground+1
+      return true
+    end
+    mobility.stop(r,true)
+  end
+  squad.leader=units[1].entity
+end
+local function tick(t,freeze)
+  game.tick=t
+  local before=os.clock()
+  flight.step(t)
+  if mobility.work then mobility.work(t) end
+  if t%15==0 then
+    if not encounter.update(squad,t,hostile) then formation.march(squad,t) end
+    for id in pairs(storage.paths) do mobility.finished{id=id,tick=t} end
+  end
+  mobility.step(t)
+  local ms=(os.clock()-before)*1000
+  stats.peak=math.max(stats.peak,ms)
+  stats.total=stats.total+ms
+  local air=0
+  for _,r in ipairs(units) do
+    local e=r.entity
+    if r.flight then
+      air=air+1
+      if not r.lifted then
+        r.lifted=r.flight.start
+        stats.first=math.min(stats.first or r.lifted,r.lifted)
+        stats.last=math.max(stats.last or r.lifted,r.lifted)
+        stats.flown=stats.flown+1
+      end
+    elseif not freeze then
+      local c=e.commandable.command
+      local q=c.destination or c.target and c.target.position
+      if q then
+        local a=e.position
+        local d=distance(a,q)
+        local range=c.radius or require("prototypes.balance")[r.type].range
+        if d>range then
+          local k=math.min(e.speed,d)/d
+          local dest=p(a.x+(q.x-a.x)*k,a.y+(q.y-a.y)*k)
+          if not blocked(dest) then e.position=dest end
+        end
+      end
+    end
+  end
+  stats.air=math.max(stats.air,air)
+end
+local function span()
+  local left,right,top,bottom=math.huge,-math.huge,math.huge,-math.huge
+  for _,r in ipairs(units) do
+    local q=r.entity.position
+    left,right=math.min(left,q.x),math.max(right,q.x)
+    top,bottom=math.min(top,q.y),math.max(bottom,q.y)
+  end
+  return right-left,bottom-top,right
+end
+local function report(label,extra)
+  local depth,width,x=span()
+  print(("%s 纵深 %.1f 横宽 %.1f 前锋 %.1f 搜地 %d 指令 %d 累计 %.1f ms 单帧峰值 %.1f ms %s"):format(
+    label,depth,width,x,stats.scans,stats.orders,stats.total,stats.peak,extra or ""))
+end
+local function check(ok,msg) if not old then assert(ok,msg) end end
+
+reset(30)
+-- 一侧厂房擦过外翼，中央有足够通行空间。
+wall(-10,7.2,130,11)
+withAllies=true
+for t=0,1499 do tick(t) end
+local depth,width,x=span()
+report("沿厂房行军 25 秒")
+check(depth<19 and width>7 and x>35,"单侧擦障不能将整队挤成一列或原地等待")
+
+reset(30)
+wall(3,-50,5,50)
+for t=0,299 do tick(t) end
+report("横墙 5 秒",("起跳 %d 同时在空中最多 %d 落地 %d"):format(stats.flown,stats.air,stats.ground))
+check(stats.flown==30 and stats.air>=24 and stats.ground==30,"整队应同时翻越封路墙")
+check(stats.last-stats.first<=30,"起跳时间差超过半秒")
+
+reset(30,63)
+for i,r in ipairs(units) do r.entity.position=p(-(i-1)*2.1) end
+local ready,front
+for t=0,5999 do
+  tick(t)
+  local count,active=0,0
+  for _,r in ipairs(units) do
+    if distance(r.entity.position,target.position)<=47 then count=count+1 end
+    if r.nav and r.nav.attack then active=active+1 end
+  end
+  if active>0 then ready=count front=t break end
+end
+report("旧档长队首次攻巢",("进入 47 格 %d 首次攻击指令 %d tick"):format(ready or 0,front or -1))
+check(ready and ready>=24,"前排首次攻击时主力尚未跟上")
+
+reset(30)
+for i=1,120 do
+  bugs[i]={valid=true,unit_number=1000+i,position=p(14+i%16,i%19-9),health=300,
+    name="big-biter",type="unit",force=enemy,surface=surface}
+end
+for t=0,45 do tick(t,true) end
+report("30 台对 120 只虫，4 轮决策")
+for _,r in ipairs(units) do assert(r.nav.attack and r.nav.fight) end
+
+reset(30,63)
+for i,r in ipairs(units) do r.entity.position=p(-(i-1)*2.1) end
+bugs[1]={valid=true,unit_number=8888,position=p(63),health=2000,
+  name="behemoth-biter",type="unit",force=enemy,surface=surface}
+local supported,contact
+for t=0,3500 do
+  tick(t)
+  if squad.battle then
+    supported,contact=0,t
+    for _,r in ipairs(units) do
+      if r.engaged and r.nav.attack and r.nav.target==bugs[1] then supported=supported+1 end
+    end
+    break
+  end
+end
+report("长队首次遭遇虫群",("同时接敌 %d 首次接敌 %d tick"):format(supported or 0,contact or -1))
+check(supported and supported>=24,"接敌前必须收拢主力，既有长队不能分批送死")
+
+if old then return end
+
+reset(30)
+water={4,29}
+withAllies=true
+local checked=false
+for t=0,440 do
+  tick(t)
+  if not checked and stats.air==30 then
+    checked=true
+    for i,r in ipairs(units) do
+      assert(r.flight.to.x>=30)
+      for j=1,i-1 do
+        assert(distance(r.flight.to,units[j].flight.to)>=2.5,"越障落点重叠")
+      end
+    end
+  end
+end
+report("跨越 25 格水面",("起飞 %d 落地 %d"):format(stats.flown,stats.ground))
+assert(checked and stats.ground==30 and not next(storage.flights),"多列跨水未能同批落地")
+
+reset(30)
+wall(3,-50,5,50)
+for i=1,3 do units[i].combat_until=1000 end
+for t=0,45 do tick(t) end
+assert(stats.air==27 and not units[1].flight and not units[2].flight and not units[3].flight)
+local attacker={valid=true,unit_number=501,position=p(1),health=500,
+  name="big-biter",type="unit",force=enemy,surface=surface}
+bugs={attacker}
+encounter.hit(squad,units[10],attacker,46,hostile)
+assert(not next(storage.flights) and units[10].nav.fight)
+for i,r in ipairs(units) do
+  encounter.hit(squad,r,attacker,46,hostile)
+  assert(not r.flight and r.nav.attack and r.nav.target==attacker)
+end
+print("通过：整队起飞排除最近受伤者，空中遇袭全组取消越障并保持攻击")
+
+reset(30)
+units[29].entity.position=p(-80)
+units[30].entity.position=p(-100)
+for t=0,719 do tick(t) end
+local _,_,advance=span()
+assert(advance>21 and units[29].solo and units[30].solo)
+assert(not squad.formation.staging and not units[1].flight)
+print("通过：两台落后 80 格以上时主力不停步，落后者独立推进")
+
+reset(30)
+local attempts=0
+local original=navigation.advance
+navigation.advance=function(state,budget)
+  attempts=attempts+1
+  assert(budget and budget<=240)
+  return original(state,budget)
+end
+for _,r in ipairs(units) do
+  r.crowded=true
+  assert(mobility.detour(r,target,0,1,{}))
+end
+mobility.engage(units[2],attacker,1,"cover")
+local completed=0
+for t=1,600 do
+  local before=attempts
+  mobility.work(t)
+  assert(attempts-before<=1,"同帧集中运行多次局部寻路")
+  if not storage.local_searches then completed=t break end
+end
+navigation.advance=original
+assert(completed>0 and units[2].nav.fight and units[2].nav.target==attacker)
+for i,r in ipairs(units) do
+  assert(i==2 or r.nav.waypoints and not r.nav.planning)
+end
+print(("通过：30 次同时申请脱困，陈旧任务无效，其余 29 条路线分 %d 帧完成"):format(completed))
+
+reset(30)
+for _,r in ipairs(units) do
+  r.crowded=true
+  mobility.pursue(r,target,0)
+  mobility.failed{unit_number=r.entity.unit_number,result=defines.behavior_result.fail}
+  mobility.pursue(r,target,1)
+end
+assert(stats.requests==0)
+for t=1,15 do
+  mobility.work(t)
+  assert(stats.requests==t*2)
+end
+print("通过：30 次同时报错，每帧最多提交两次原生寻路")
+
+reset(10)
+wall(4,-50,6,50)
+for t=0,250 do tick(t) end
+assert(stats.flown==10 and stats.air==10 and stats.ground==10)
+print("通过：常规 4/3/3 小队也能同批越障")
+
+reset(30)
+-- 只有最外侧一列被短墙挡住，禁止其他成员借机无障碍起跳。
+wall(3,5.65,4,7)
+for t=0,60 do tick(t,true) end
+for i,r in ipairs(units) do
+  if i%6~=0 then assert(not r.flight and not r.lifted) end
+end
+assert(stats.air>0 and stats.air<=5)
+print("通过：局部墙体只触发真实受阻的成员")
+
+for _,model in ipairs({"gpt","claude","deepseek"}) do
+  reset(30,240,model)
+  wall(14,-40,20,-1.2)
+  wall(14,1.2,20,40)
+  for t=0,1100 do tick(t) end
+  local length,breadth,head=span()
+  report(model.." 单兵种穿过窄门",("已越障 %d"):format(stats.ground))
+  check(head-length>21 and length<18 and breadth>9,"经过窄口后应恢复多排")
+end

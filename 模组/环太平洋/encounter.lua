@@ -64,7 +64,7 @@ end
 
 function encounter.reset(squad)
   squad.battle, squad.incoming, squad.contacts, squad.scan_at = nil, nil, nil, nil
-  squad.ignored, squad.cells, squad.supporting = nil, nil, nil
+  squad.ignored, squad.cells, squad.supporting, squad.responded = nil, nil, nil, nil
   squad.crossing, squad.tactics, squad.traffic, squad.acid = nil, nil, nil, nil
   for id in pairs(squad.members) do
     local r = storage.robots[id]
@@ -78,12 +78,12 @@ function encounter.reset(squad)
 end
 
 local function describe(squad, e, tick)
-  local p, closest, rear, origin, nearest_robot = e.position, math.huge, math.huge, nil, nil
+  local p, closest, rear, origin, nearest_robot = squad.tactics.tracks[e.unit_number].pos, math.huge, math.huge, nil, nil
   local firing, in_range = false, false
   for key in pairs(squad.members) do
     local robot = storage.robots[key]
-    if robot and robot.entity.valid then
-      local pos = robot.entity.position
+    if robot then
+      local pos = squad.positions[key]
       local d = dist(pos, p)
       if d <= balance[robot.type].range+.5 then
         in_range = true
@@ -143,7 +143,7 @@ local function describe(squad, e, tick)
     squad.ignored[e.unit_number] = tick + 600
     return
   end
-  return {e = e, progress = progress, pos = p, origin = origin, closest = closest, rear = rear,
+  return {e = e, id=e.unit_number, hp=e.health, progress = progress, pos = p, origin = origin, closest = closest, rear = rear,
     hit = hit, locked = locked, ranged = e.type == "turret" or e.name:find("spitter", 1, true),
     heavy = e.type == "spider-unit" or e.health >= 300}
 end
@@ -281,15 +281,15 @@ end
 -- 按固定半径围绕真实成员分区。固定锚点避免一长串掉队者把两个战场串成一个。
 -- 上一轮的锚点优先保留，加入半径小于离开半径，防止边缘队员反复重编。
 local function partition(squad)
-  local ids, cells, by_id = {}, {}, {}
+  local ids, cells, by_id, positions = {}, {}, {}, {}
   for id in pairs(squad.members) do
     local r = storage.robots[id]
-    if r and r.entity.valid then ids[#ids+1] = id end
+    if r and r.entity.valid then ids[#ids+1],positions[id] = id,r.entity.position end
   end
   table.sort(ids)
   local function create(id, battle)
     local e = storage.robots[id].entity
-    local c = {id=id, leader=e, members={}, zone=squad.zone, target=squad.target,
+    local c = {id=id, leader=e, members={}, positions=positions, zone=squad.zone, target=squad.target,
       incoming=squad.incoming, battle=battle, ignored=squad.ignored, tactics=squad.tactics}
     cells[#cells+1], by_id[id] = c, c
     return c
@@ -311,7 +311,7 @@ local function partition(squad)
     local c = winner or create(id)
     c.members[id], r.cell = true,c.id
   end
-  return ids, cells, by_id
+  return ids, cells, by_id, positions
 end
 
 function encounter.update(squad, tick, hostile, immediate)
@@ -346,17 +346,20 @@ function encounter.update(squad, tick, hostile, immediate)
     return false
   end
   tactics.observe(squad,contacts,tick,hostile)
-  local ids, cells, by_id = partition(squad)
+  local ids, cells, by_id, positions = partition(squad)
   local active, assist, count, primary = {}, {}, 0
   -- 每个敌人只牵动离它最近的一组，其他组仅在自己射程内协助开火。
   for _,cell in ipairs(cells) do cell.contacts={} end
   for id,e in pairs(contacts) do
-    if threat(squad,e,hostile) then
+    if #cells==1 then
+      cells[1].contacts[id]=e
+    elseif #cells>1 and threat(squad,e,hostile) then
+      local pos=squad.tactics.tracks[id].pos
       local nearest, best = nil, math.huge
       local hit = squad.incoming and squad.incoming[id]
       for _,key in ipairs(ids) do
         local r = storage.robots[key]
-        local d = dist(r.entity.position,e.position)
+        local d = dist(positions[key],pos)
         if d < best then nearest, best = r.cell,d end
         if hit and hit.victim==key then by_id[r.cell].contacts[id] = e end
         if d <= balance[r.type].range and not r.flight then
@@ -412,6 +415,16 @@ function encounter.hit(squad, robot, source, tick, hostile)
     rear = robot.type ~= "gpt" or (prior and prior.rear)}
   if robot.last_response == tick then return end
   robot.last_response = tick
+  -- 同一交战组的密集伤害合并到下一轮决策。新遇袭的分组仍立刻还击。
+  if robot.engaged and mobility.locked(robot) and tick-(squad.responded or -60)<10 then
+    local p=robot.entity.position
+    local range=balance[robot.type].range
+    if dist(p,source.position)<=range and mobility.range_distance(p,robot.nav.target)>range then
+      issue(robot,{target=source,role="cover"},tick)
+    end
+    return
+  end
+  squad.responded=tick
   encounter.update(squad, tick, hostile, true)
   if squad.battle or squad.supporting then
     squad.sleeping = nil

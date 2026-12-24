@@ -27,6 +27,7 @@ local function snapshot(job, tick)
     "width",f.width or "-", "waiting",f.waiting or 0,
     "formation",f.pattern or "-","virtual",xy(f.virtual),"changed",f.graph and f.graph.changed or 0,
     "reservations",squad.traffic and #squad.traffic.paths or 0,
+    "rows",f.depth or "-", "bulk",f.bulk or "-", "forming",f.staging and tick-f.staging or 0,
     "noProgress", tick-(squad.progress_tick or tick), "focus",ref(squad.battle and squad.battle.focus)}, " ")}
   for id in pairs(squad.members) do
     local r = storage.robots[id]
@@ -37,7 +38,7 @@ local function snapshot(job, tick)
       local w=r.watch or {}
       local state = r.clearing and "clear" or r.flight and "flight" or slots[id] and slots[id].waiting and "wait"
         or slots[id] and slots[id].yielding and "yield" or nav.attack and "fire"
-        or nav.station and "follow" or nav.request and "request" or nav.retry and "retry"
+        or nav.station and "follow" or nav.planning and "queued" or nav.request and "request" or nav.retry and "retry"
         or nav.shared and (f.corridor and "corridor" or "shared")
         or nav.waypoints and (nav.local_route and "astar" or "native") or nav.goal and "direct" or "hold"
       lines[#lines+1] = table.concat({"unit",ref(e),r.type,state,"cmd",cmd and cmd.type or "-",

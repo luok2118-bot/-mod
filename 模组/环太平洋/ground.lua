@@ -82,7 +82,65 @@ local function natural(e)
     (e.type=="tree" or (e.type=="simple-entity" and e.prototype.count_as_rock_for_filtered_deconstruction))
 end
 
-function ground.barrier(unit,goal,from,horizon)
+-- 同一轮行军共用一份只读静态地形。移动单位交给避碰处理，不能把自己人当作窄路。
+-- 窗口只保存在本次调用栈内，下一轮重新观测。边缘外仍按原有掩码查询。
+local function fixed(e,unit)
+  return e.valid and e~=unit and not moving[e.type] and not (e.type=="gate" and e.force==unit.force)
+    and e.type~="unit-spawner" and e.type~="turret"
+end
+function ground.view(unit,p,r)
+  local s=unit.surface
+  if not s.find_tiles_filtered then return end
+  local mask=unit.prototype.collision_mask.layers
+  local area={{p.x-r,p.y-r},{p.x+r,p.y+r}}
+  local v={x=p.x,y=p.y,r=r,rows={},boxes={}}
+  for _,tile in pairs(s.find_tiles_filtered{area=area,collision_mask=mask}) do
+    local q=tile.position
+    local row=v.rows[q.y] or {}
+    row[q.x]=true
+    v.rows[q.y]=row
+  end
+  for _,e in pairs(s.find_entities_filtered{area=area,collision_mask=mask}) do
+    if fixed(e,unit) then
+      local b=e.bounding_box
+      local a,z=b.left_top,b.right_bottom
+      v.boxes[#v.boxes+1]={a.x,a.y,z.x,z.y,e}
+    elseif e.valid and (e.type=="unit-spawner" or e.type=="turret" or moving[e.type] and
+      e.type~="unit" and e.type~="spider-unit" and e.type~="character") then
+      -- 可攻击目标和载具不该触发起飞，但验证岸边连通性仍要考虑它们。
+      v.detailed=true
+    end
+  end
+  return v
+end
+
+local function covers(v,l,t,r,b)
+  return v and l>=v.x-v.r and t>=v.y-v.r and r<=v.x+v.r and b<=v.y+v.r
+end
+
+-- 矩形足底静态校验。只用于队形和落地预选，触地还有实体碰撞与引擎放置检查。
+local function solid(v,l,t,r,b)
+  for y=floor(t),math.ceil(b)-1 do
+    local row=v.rows[y]
+    if row then
+      for x=floor(l),math.ceil(r)-1 do if row[x] then return true end end
+    end
+  end
+  for _,a in ipairs(v.boxes) do
+    if l<a[3] and r>a[1] and t<a[4] and b>a[2] and a[5].valid then return true end
+  end
+  return false
+end
+function ground.blocked(unit,p,v)
+  if v then
+    local b=unit.prototype.collision_box.right_bottom
+    local l,t,r,z=p.x-b.x,p.y-b.y,p.x+b.x,p.y+b.y
+    if covers(v,l,t,r,z) then return solid(v,l,t,r,z) end
+  end
+  return unit.surface.entity_prototype_collides(unit.name,p,false)
+end
+
+function ground.barrier(unit,goal,from,horizon,view)
   local p,s=from or unit.position,unit.surface
   local dx,dy=goal.x-p.x,goal.y-p.y
   local d=math.sqrt(dx*dx+dy*dy)
@@ -105,13 +163,27 @@ function ground.barrier(unit,goal,from,horizon)
     first={entry=a,exit=z,dx=x,dy=y,range=d,kind=entity and entity.type or "tile",
       object=entity,clear=clear and entity or nil}
   end
+  local l,t,r,b=area[1][1],area[1][2],area[2][1],area[2][2]
+  if covers(view,l,t,r,b) then
+    for ty=floor(t),math.ceil(b)-1 do
+      local row=view.rows[ty]
+      if row then
+        for tx=floor(l),math.ceil(r)-1 do
+          if row[tx] then check(tx,ty,tx+1,ty+1) end
+        end
+      end
+    end
+    for _,a in ipairs(view.boxes) do
+      if l<a[3] and r>a[1] and t<a[4] and b>a[2] and a[5].valid then check(a[1],a[2],a[3],a[4],a[5]) end
+    end
+    return first
+  end
   for _,tile in pairs(s.find_tiles_filtered{area=area,collision_mask=mask}) do
     local q=tile.position
     check(q.x,q.y,q.x+1,q.y+1)
   end
   for _,e in pairs(s.find_entities_filtered{area=area,collision_mask=mask}) do
-    if e.valid and e~=unit and not moving[e.type] and not (e.type=="gate" and e.force==unit.force)
-      and e.type~="unit-spawner" and e.type~="turret" then
+    if fixed(e,unit) then
       local b=e.bounding_box
       check(b.left_top.x,b.left_top.y,b.right_bottom.x,b.right_bottom.y,e)
     end
@@ -121,8 +193,22 @@ end
 
 -- 在目标一侧就地验证连通分量，四周均能落脚且走得出去。允许跨到另一片陆地。
 local margins = {{-1,0},{1,0},{0,-1},{0,1}}
-function ground.recheck(unit,p)
+function ground.recheck(unit,p,view)
   if not available(unit,p) then return false end
+  -- 空旷岸边先证明四向余量及至少一条直通出口。只有弯曲通道才需要完整连通分量。
+  local x,y=floor(p.x*2+.5)/2,floor(p.y*2+.5)/2
+  if not covers(view,x-9,y-9,x+9,y+9) then view=ground.view(unit,p,10) end
+  local b=unit.prototype.collision_box.right_bottom
+  local l,t,r,z=x-b.x,y-b.y,x+b.x,y+b.y
+  if view and not view.detailed and not solid(view,l-1,t-1,r+1,z+1) and
+    (not solid(view,l,t,r+8,z) or not solid(view,l,t,r,z+8)
+      or not solid(view,l-8,t,r,z) or not solid(view,l,t-8,r,z)) then return true end
+  if view then
+    if solid(view,l,t,r,z) then return false end
+    for _,v in ipairs(margins) do
+      if solid(view,l+v[1],t+v[2],r+v[1],z+v[2]) then return false end
+    end
+  end
   local region=regions(unit,p,8)
   local r=region(p)
   if not (r and r.exit) then return false end
@@ -134,7 +220,7 @@ end
 
 -- 每轮沿同一条射线向前探测一段，游标可存档，不限制总距离。只越障到第一个
 -- 有纵深的落脚点，不穿越未生成区、不越过目标、不因临时占位跳过整片安全陆地。
-function ground.landing(unit,goal,reserved,last,state,block)
+function ground.landing(unit,goal,reserved,last,state,block,view,wave)
   block=block or ground.barrier(unit,goal)
   if not block or block.clear then return end
   local p,s=unit.position,unit.surface
@@ -147,9 +233,17 @@ function ground.landing(unit,goal,reserved,last,state,block)
     if d>=block.range or (state.open and d>state.open+5) then return end
     local q={x=p.x+d*block.dx,y=p.y+d*block.dy}
     if s.is_chunk_generated and not s.is_chunk_generated({x=floor(q.x/32),y=floor(q.y/32)}) then return end
-    if ground.recheck(unit,q) then
-      state.open=state.open or d
-      if not reserved(q) and (not last or (q.x-last.x)^2+(q.y-last.y)^2>4) then return q end
+    local shore=wave and wave.shore or view
+    if not ground.blocked(unit,q,shore) then
+      -- 长航段在远岸另取一次本轮快照，避免每台机甲都重复读整片水面。
+      if wave and not wave.shore and not covers(view,q.x-9,q.y-9,q.x+9,q.y+9) then
+        shore=ground.view(unit,{x=q.x+block.dx*5,y=q.y+block.dy*5},24)
+        wave.shore=shore
+      end
+      if ground.recheck(unit,q,shore) then
+        state.open=state.open or d
+        if not reserved(q) and (not last or (q.x-last.x)^2+(q.y-last.y)^2>4) then return q end
+      end
     end
     state.cursor=d+1
   end
@@ -190,10 +284,41 @@ function ground.slot(unit,base,goal,taken,block)
   for _,c in ipairs(list) do
     local q=c.p
     if not unit.surface.is_chunk_generated or unit.surface.is_chunk_generated({x=floor(q.x/32),y=floor(q.y/32)}) then
-      local crossed=ground.barrier(unit,q)
+      local crossed=ground.barrier(unit,q,nil,math.max(4.5,block.entry+2))
       if crossed and not crossed.clear and crossed.kind==block.kind and crossed.object==block.object
         and crossed.exit+1<=math.sqrt((q.x-from.x)^2+(q.y-from.y)^2)
         and ground.recheck(unit,q) then return q end
+    end
+  end
+end
+
+-- 同批起飞的机甲在各自确认的对岸排列。前排落得稍远，给后排让出靠岸位置。
+-- 所有备选点都必须仍跨过原障碍，且和本机探明的落点在同一片畅通地面。
+function ground.berth(unit,base,goal,taken,block,wave,slot)
+  local a,x,y=wave.origin,wave.fx,wave.fy
+  local dx,dy=base.x-a.x,base.y-a.y
+  local forward,lateral=dx*x+dy*y,dy*x-dx*y
+  local pitch=2.6
+  wave.bank=wave.bank or forward
+  local first=math.ceil((forward-wave.bank-.15)/pitch)
+  local lane=floor(lateral/pitch+.5)
+  local depth=math.min(4,wave.rows-slot.row)
+  local start=unit.position
+  local function attempt(side,back)
+    local z=wave.bank+(first+back)*pitch
+    local q={x=a.x+z*x-side*pitch*y,y=a.y+z*y+side*pitch*x}
+    if taken(q) or (q.x-goal.x)^2+(q.y-goal.y)^2>=(start.x-goal.x)^2+(start.y-goal.y)^2
+      or (q.x-start.x)^2+(q.y-start.y)^2>=block.range^2 then return end
+    if unit.surface.is_chunk_generated and not unit.surface.is_chunk_generated({x=floor(q.x/32),y=floor(q.y/32)}) then return end
+    local crossed=ground.barrier(unit,q,nil,24,wave.view)
+    if crossed and not crossed.clear and crossed.kind==block.kind and crossed.object==block.object
+      and not ground.barrier(unit,q,base,24,wave.view) and ground.recheck(unit,q,wave.shore or wave.view) then return q end
+  end
+  for i=0,10 do
+    local col=lane+math.ceil(i/2)*(i%2==0 and 1 or -1)
+    for j=0,4 do
+      local q=attempt(col,(depth+j)%5)
+      if q then return q end
     end
   end
 end

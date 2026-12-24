@@ -5,27 +5,34 @@ local traffic={}
 local min,max,sqrt=math.min,math.max,math.sqrt
 local H=8
 
+-- 每条预约只存起点、速度与起止时刻。先排除不相交的扫掠框，剩下的
+-- 只在等待结束、抵达目标时分段求相对运动最近点，无需逐帧创建预测坐标表。
 local function predict(p,q,step,delay,station)
   local dx,dy=q.x-p.x,q.y-p.y
   local d=max(.01,sqrt(dx*dx+dy*dy))
-  local path={p}
-  for i=1,H do
-    local u=min(station and 1+4/d or 1,max(0,i-delay)*step/d)
-    path[i+1]={x=p.x+dx*u,y=p.y+dy*u}
-  end
-  return path
+  local span=min(H-delay,(d+(station and 4 or 0))/max(.0001,step))
+  local vx,vy=dx*step/d,dy*step/d
+  local x,y=p.x+vx*span,p.y+vy*span
+  return {x=p.x,y=p.y,vx=vx,vy=vy,start=delay,finish=delay+span,
+    l=min(x,p.x),r=max(x,p.x),t=min(y,p.y),b=max(y,p.y)}
 end
 local function conflict(a,b)
-  for t=1,H do
-    local x=a[t].x-b[t].x
-    local y=a[t].y-b[t].y
-    local dx=a[t+1].x-b[t+1].x-x
-    local dy=a[t+1].y-b[t+1].y-y
+  if a.l>b.r+1.35 or b.l>a.r+1.35 or a.t>b.b+1.35 or b.t>a.b+1.35 then return false end
+  local t,x,y=0,a.x-b.x,a.y-b.y
+  while t<H do
+    local stop,dx,dy=H,0,0
+    if t<a.start then stop=a.start
+    elseif t<a.finish then stop,dx,dy=a.finish,a.vx,a.vy end
+    if t<b.start then stop=min(stop,b.start)
+    elseif t<b.finish then stop,dx,dy=min(stop,b.finish),dx-b.vx,dy-b.vy end
     local dot=x*dx+y*dy
-    local u=min(1,max(0,-dot/max(.0001,dx*dx+dy*dy)))
-    -- 已互相贴近时允许主动拉开，避免起步前互相等待。
-    if dot<-.0001 and (x+dx*u)^2+(y+dy*u)^2<1.35^2 then return t end
+    if dot<-.0001 then
+      local u=min(stop-t,-dot/max(.000001,dx*dx+dy*dy))
+      if (x+dx*u)^2+(y+dy*u)^2<1.35^2 then return true end
+    end
+    x,y,t=x+dx*(stop-t),y+dy*(stop-t),stop
   end
+  return false
 end
 local function free(frame,path)
   for _,entry in ipairs(frame.paths) do
@@ -47,7 +54,7 @@ function traffic.lead(frame,r,q,pace)
 end
 
 -- 在安全时间窗中找最早可通行时刻；若需长等，比较左右两条绕行轨迹。
-function traffic.route(frame,r,goal,pace,width)
+function traffic.route(frame,r,goal,pace,width,view)
   local e=r.entity
   local p=e.position
   local step=15*r.cruise*.72*pace*(1+(r.boost or 0))
@@ -69,12 +76,12 @@ function traffic.route(frame,r,goal,pace,width)
     end
     local dx,dy=goal.x-p.x,goal.y-p.y
     local d=sqrt(dx*dx+dy*dy)
-    if width>.5 and d>1.5 then
+    if width>.5 and d>1.5 and (not cost or cost>2) then
       for _,s in ipairs({1,-1}) do
         local offset=1.8*s
         local u=min(d,3.5)/d
         local q={x=p.x+dx*u-dy*offset/d,y=p.y+dy*u+dx*offset/d}
-        if not e.surface.entity_prototype_collides(e.name,q,false) and not ground.barrier(e,q) then
+        if not ground.blocked(e,q,view) and not ground.barrier(e,q,nil,nil,view) then
           choose(predict(p,q,step,0),q,pace,2+(r.lane and r.lane~=s and 2 or 0),false,s)
         end
       end

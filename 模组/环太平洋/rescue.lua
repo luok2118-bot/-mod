@@ -48,12 +48,16 @@ function rescue.breach(robot,goal,tick)
   end
 end
 
-local function crossing(robot,squad,tick,w)
+local function crossing(robot,squad,tick,w,view,obs,slot)
   local unit,nav=robot.entity,robot.nav
   local goal=squad.target.position
-  local block=ground.barrier(unit,goal)
+  local block,wave
+  if obs then
+    block,wave=obs.block,obs.wave
+    if block and block.entry>4.5 and not wave then block=nil end
+  else block=ground.barrier(unit,goal,nil,nil,view) end
   if nav and nav.goal and d2(nav.goal,goal)>.25 and (not block or not block.clear) then
-    local route=ground.barrier(unit,nav.goal)
+    local route=ground.barrier(unit,nav.goal,nil,nil,view)
     if route and route.clear and route.entry<=2.5 then block=route end
   end
   robot.obstacle=block and block.kind
@@ -67,10 +71,10 @@ local function crossing(robot,squad,tick,w)
     return false
   end
   w.obstructed=w.obstructed or tick
-  if tick-w.obstructed<60 or tick<(robot.obstacle_at or 0) then return false end
+  if tick-w.obstructed<(wave and 15 or 60) or tick<(robot.obstacle_at or 0) then return false end
   -- 已经沿有效路径绕出的机甲不用返身起飞。近距离撞墙或反复失败才接管路点。
-  if nav and nav.waypoints and not w.detached and tick-w.moved<120 then return false end
-  if flight.try(robot,squad,tick,goal,block) then return true end
+  if not wave and nav and nav.waypoints and not w.detached and tick-w.moved<120 then return false end
+  if flight.try(robot,squad,tick,goal,block,wave,slot,view) then return true end
   if robot.crossing then
     -- 保持测量原点不动。跨大水面时不会因引擎后台重寻路而丢掉远岸游标。
     mobility.stop(robot)
@@ -81,7 +85,7 @@ local function crossing(robot,squad,tick,w)
 end
 
 -- 短窗口检测钉在原地，长窗口检测来回踱步。真正在推进的机甲走出 6 格就恢复队列。
-function rescue.check(robot,squad,tick,waiting)
+function rescue.check(robot,squad,tick,waiting,view,obs,slot)
   if robot.flight then return true end
   robot.clearing=nil
   if robot.braced or robot.engaged then robot.watch,robot.crossing=nil,nil return false end
@@ -93,8 +97,8 @@ function rescue.check(robot,squad,tick,waiting)
   end
   w.seen=tick
   if d2(w.anchor,p)>=2.25 then w.anchor,w.moved=p,tick end
-  if (not waiting or robot.crossing) and not (nav and nav.attack) and tick>=(robot.combat_until or 0) then
-    if crossing(robot,squad,tick,w) then return true end
+  if (not waiting or robot.crossing or obs and obs.wave) and not (nav and nav.attack) and tick>=(robot.combat_until or 0) then
+    if crossing(robot,squad,tick,w,view,obs,slot) then return true end
   else
     w.obstructed,robot.crossing=nil,nil
   end
@@ -106,7 +110,7 @@ function rescue.check(robot,squad,tick,waiting)
   end
   if tick<w.next or (tick-w.moved<240 and tick-w.since<900) then return w.detached end
   -- 正在排队的引擎请求不能当成走不通。超时由指令审计撤销，再重新观察。
-  if nav and (nav.request or nav.busy) then return w.detached end
+  if nav and (nav.request or nav.busy or nav.planning) then return w.detached end
   -- 仅处理已掉队、反复脱困仍困在 6 格内两分钟的个体。等待、交战、推进或
   -- 正在勘察长航线的机甲不会触发。交给控制器在编队遍历结束后按正常死亡结算。
   if sectors.assault(squad.zone) and robot.solo and w.rounds>=12
@@ -124,6 +128,10 @@ function rescue.check(robot,squad,tick,waiting)
     local k=math.min(1,2/math.max(.01,math.sqrt(d2(p,dir))))
     if #w.avoid>=4 then table.remove(w.avoid,1) end
     w.avoid[#w.avoid+1]={x=p.x+(dir.x-p.x)*k,y=p.y+(dir.y-p.y)*k}
+  end
+  if robot.crowded and e.surface.find_tiles_filtered then
+    mobility.detour(robot,squad.target,tick,w.rounds,w.avoid)
+    return true
   end
   local points
   if e.surface.find_tiles_filtered then

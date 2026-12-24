@@ -44,6 +44,7 @@ local function init_storage()
   storage.robots = storage.robots or {}
   flight.reset()
   storage.commitments, storage.paths, storage.moving = {}, {}, {}
+  storage.route_requests,storage.local_searches=nil,nil
   storage.debris = storage.debris or {}
   targeting.reset()
   cadence.reset()
@@ -848,6 +849,7 @@ script.on_event(defines.events.on_tick, function(event)
   launch(tick)
   if tick % 15 == 0 then storage.vision = {} end
   flight.step(tick)
+  if storage.route_requests or storage.local_searches then mobility.work(tick) end
   process_robots(tick)
   for key in pairs(cadence.due("squads", tick)) do
     if not update_squad(key, storage.squads[key], tick) then cadence.remove("squads", key) end
