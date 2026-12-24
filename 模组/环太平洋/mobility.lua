@@ -25,10 +25,10 @@ function mobility.release(robot)
   robot.role,robot.intercept=nil,nil
 end
 
--- 大型虫巢的中心离碰撞边缘数格，近战已接触时不能误判为原地寻路失败。
+-- 武器瞄准大型虫子和虫巢时，目标中心仍在射程外也可能已经接触碰撞边缘。
 function mobility.range_distance(pos,target)
   local center=distance(pos,target.position)
-  if target.type~="unit-spawner" or center>8 then return center end
+  if center>40 then return center end
   local box=target.bounding_box
   if not box then return center end
   local a,b=box.left_top,box.right_bottom
@@ -148,8 +148,9 @@ function mobility.step(tick)
         or mobility.range_distance(pos,nav.target)<=balance[robot.type].range+.5) then
         fire(robot,nav,tick)
       end
+      -- 算上本机足底到中心的距离，只提前制动，实际命中仍由引擎决定。
       local aiming = nav.attack and nav.target.valid
-        and mobility.range_distance(pos,nav.target) <= balance[robot.type].range + 0.5
+        and mobility.range_distance(pos,nav.target) <= balance[robot.type].range + 0.625
       if aiming then
         robot.combat_until = tick + 300
         robot.release_at = tick + (robot.type == "deepseek" and 36 or 15)

@@ -213,11 +213,19 @@ trace.begin{player_index=4}
 assert(not storage.traces and observer.message=="pacific-rim.trace-missing")
 observer.selected=storage.robots[1].entity
 local previous=observer.selected.commandable.command
+local start_position=observer.selected.position
+observer.selected.orientation=0
 trace.begin{player_index=4}
 trace.event({tick=6001,id=52,path={{position=p(3),needs_destroy_to_reach=true}}},1,true)
 trace.event({tick=6002,result=1},1,false)
-for t=6001,10200 do if storage.traces then trace.step(t) end end
+for t=6001,10200 do
+  if t==6015 then observer.selected.orientation=.25 observer.selected.position=p(start_position.x+1,start_position.y) end
+  if t==6030 then observer.selected.orientation=0 observer.selected.position=start_position end
+  if storage.traces then trace.step(t) end
+end
 assert(not storage.traces and #texts==75 and observer.message=="pacific-rim.trace-done")
+assert(texts[5]:find("face64 0 faceChanges 2 pathTurns 1",1,true))
+assert(texts[6]:find("face64 0 faceChanges 0 pathTurns 0",1,true))
 assert(texts[3]:find("obstacle 3.00,0.00",1,true) and texts[4]:find("result 1",1,true))
 assert(observer.selected.commandable.command==previous)
 assert(lines>0 and texts[2]:find("formation ",1,true) and texts[2]:find("locked ",1,true))

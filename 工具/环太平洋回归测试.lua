@@ -207,6 +207,9 @@ for weapon = 0, 4 do
     for _, model in ipairs(models) do
       local unit = assert(data.raw.unit[upgrades.name(model, w, c)])
       local base = data.raw.unit[upgrades.name(model, 0, 0)]
+      assert(unit.steering.force_unit_fuzzy_goto_behavior)
+      assert(unit.steering.move.radius < 1 and unit.steering.move.separation_force > 0)
+      if model ~= "gpt" then assert(unit.ai_settings.strafe_settings.max_distance == unit.attack_parameters.range) end
       assert(unit.hidden == (w + c > 0))
       assert(unit.corpse == base.corpse and unit.dying_explosion == base.dying_explosion)
       local attack = unit.attack_parameters

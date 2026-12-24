@@ -20,7 +20,40 @@ end)
 -- 堵塞后平移采样格，重试时覆盖窄通道边缘。坡道上的领队始终保持与出仓动画对齐。
 local offsets = {{0, 0}, {0.5, 0}, {0, 0.5}, {0.5, 0.5}, {-0.5, -0.5}}
 
-function staging.plan(entity, batch, lanes, names, phase, enclosed)
+-- 大队优先用仓门附近、朝目标能走出九格的空位。只在最近的几圈中排序，
+-- 按出仓清单让近战在前、火力在后，固定坡道优先权和最终放置检查不变。
+local function launch_order(entity, batch, names, target)
+  if not (target and target.valid and target.type == "unit-spawner") then return slots end
+  local n = 0
+  for _,stack in ipairs(batch) do n = n + stack.count end
+  local a,b = entity.position,target.position
+  local x,y = b.x-a.x,b.y-a.y
+  if n < 12 or x*x+y*y < 55^2 then return slots end
+  local probe = {surface=entity.surface, force=entity.force, prototype=prototypes.entity[names.gpt]}
+  local view = ground.view(probe,a,36)
+  if not view then return slots end
+  local limit = (spacing * (math.ceil(math.sqrt((n+8)/math.pi))+1))^2
+  local clear,order = {},{}
+  for i,s in ipairs(slots) do
+    if s[3] <= limit and not ground.barrier(probe,b,{x=a.x+s[1], y=a.y+s[2]},9,view) then
+      clear[#clear+1] = {index=i, along=s[1]*x+s[2]*y}
+      if #clear == n then limit = s[3] end
+    else
+      order[#order+1] = s
+    end
+  end
+  table.sort(clear,function(u,v)
+    if u.along == v.along then return u.index < v.index end
+    return u.along > v.along
+  end)
+  local result = {}
+  for _,item in ipairs(clear) do result[#result+1] = slots[item.index] end
+  for _,s in ipairs(order) do result[#result+1] = s end
+  return result
+end
+
+function staging.plan(entity, batch, lanes, names, phase, enclosed, target)
+  local candidates = launch_order(entity,batch,names,target)
   local offset = offsets[(phase or 0) % #offsets + 1]
   local surface, origin, force = entity.surface, entity.position, entity.force
   local used, cursor, plan, exits, areas = {}, {}, {}, {}, {}
@@ -55,7 +88,7 @@ function staging.plan(entity, batch, lanes, names, phase, enclosed)
       return true
     end
     if lane then
-      for i, slot in ipairs(slots) do
+      for i, slot in ipairs(candidates) do
         if slot[1] == lane.x and slot[2] == 3.1 then
           if reserve(i, slot[1], slot[2], true) then return true end
           break
@@ -63,9 +96,9 @@ function staging.plan(entity, batch, lanes, names, phase, enclosed)
       end
     end
     -- 每种碰撞尺寸只向外扫一遍。窄机型可以使用宽机型跳过的位置。
-    for i = cursor[shape] or 1, #slots do
+    for i = cursor[shape] or 1, #candidates do
       cursor[shape] = i + 1
-      if reserve(i, slots[i][1], slots[i][2]) then return true end
+      if reserve(i, candidates[i][1], candidates[i][2]) then return true end
     end
     return false
   end

@@ -16,7 +16,8 @@ local function mech(model, attack, collision_half, weapon, chassis)
   attack.range, attack.cooldown = stats.range, stats.cooldown
   attack.damage_modifier = (attack.damage_modifier or 1) * stats.damage
   local ranged = model ~= "gpt"
-  -- 只在敌人逼近时才横移，始终朝向交火目标。射程外不做随机走位。
+  -- 到射程边界就交给面向目标的射击状态。若仍要求多走两三格才接管，
+  -- 制动后的低速步态可能停在两种状态之间，已接到攻击命令却一直不开火。
   local spacing = model == "claude" and 14 or 25
   attack.min_attack_distance = stats.range
   attack.sound, attack.cyclic_sound = sounds.attack[model], nil
@@ -50,6 +51,13 @@ local function mech(model, attack, collision_half, weapon, chassis)
     movement_speed = stats.speed,
     distance_per_frame = 2 * bay.step / bay.walk_frames,
     rotation_speed = 0.0125,
+    -- 空地的长路段由引擎直接朝路点转向。保留近身分离，避免左右相邻的
+    -- 两列持续推开对方；远处的汇流和追尾已由小队调速处理。
+    steering = {
+      force_unit_fuzzy_goto_behavior = true,
+      move = {radius = 0.8, separation_factor = 0.42, separation_force = 0.004},
+      stay = {radius = 0.9, separation_factor = 0.4, separation_force = 0.003},
+    },
     has_belt_immunity = true,
     can_open_gates = true,
     affected_by_tiles = false,
@@ -64,7 +72,7 @@ local function mech(model, attack, collision_half, weapon, chassis)
       join_attacks = false,
       path_resolution_modifier = 1,
       strafe_settings = ranged and {
-        max_distance = spacing + 2, ideal_distance = spacing, ideal_distance_tolerance = 1.5,
+        max_distance = stats.range, ideal_distance = spacing, ideal_distance_tolerance = 1.5,
         ideal_distance_variance = 0, ideal_distance_importance = 1,
         ideal_distance_importance_variance = 0, face_target = true,
       } or nil,

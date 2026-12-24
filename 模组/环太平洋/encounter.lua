@@ -325,6 +325,34 @@ local function partition(squad)
   return ids, cells, by_id, positions
 end
 
+-- 同队后排有时越过局部战斗分组的边界。只接力已交战成员确认的正面敌人，
+-- 不能从后卫遇袭反向召回主力，也不能跨墙发攻击命令锁死仍需越障的成员。
+local function reinforce(squad, r, p, fronts)
+  local nest = squad.target
+  if not (nest and nest.valid and nest.type=="unit-spawner") or r.flight or r.crossing then return end
+  local goal = nest.position
+  local dx,dy = goal.x-p.x,goal.y-p.y
+  local remaining = dist(p,goal)
+  if remaining<=balance[r.type].range then return nest end
+  local best,cost
+  for _,e in ipairs(fronts) do
+    if e.valid then
+      local q = e.position
+      local d = dist(p,q)
+      local current = r.nav and r.nav.target==e and r.nav.fight
+      local score = d-(current and 8 or 0)
+      local dot = (q.x-p.x)*dx+(q.y-p.y)*dy
+      -- 一次观测半径加一段队内间距。支援者不再向后转发，远处掉队者仍独立赶路。
+      if d<=SIGHT+24 and dot>=.65*d*remaining and dist(q,goal)<remaining
+        and (not cost or score<cost) then
+        local block = ground.barrier(r.entity,q,p,d)
+        if not block or block.clear then best,cost=e,score end
+      end
+    end
+  end
+  return best
+end
+
 function encounter.update(squad, tick, hostile, immediate)
   if not immediate and tick >= (squad.scan_at or 0) then
     squad.contacts = scan(squad, hostile)
@@ -359,7 +387,7 @@ function encounter.update(squad, tick, hostile, immediate)
   tactics.observe(squad,contacts,tick,hostile)
   local ids, cells, by_id, positions = partition(squad)
   local active, assist, count, primary = {}, {}, 0
-  -- 每个敌人只牵动离它最近的一组，其他组仅在自己射程内协助开火。
+  -- 先分配本地交战和射程内协射，最后让尚未接敌的后排跟进正面战斗。
   for _,cell in ipairs(cells) do cell.contacts={} end
   for id,e in pairs(contacts) do
     if #cells==1 then
@@ -381,6 +409,7 @@ function encounter.update(squad, tick, hostile, immediate)
       if nearest then by_id[nearest].contacts[id] = e end
     end
   end
+  local fronts={}
   for _,c in ipairs(cells) do
     c.assist=assist
     local busy=engage(c,c.contacts,tick,hostile)
@@ -388,13 +417,23 @@ function encounter.update(squad, tick, hostile, immediate)
     if busy then
       active[c.id]=c.battle
       if not primary or c.members[squad.leader.unit_number] then primary=c.battle end
+      local e=c.battle.focus
+      if e and e.valid and c.battle.tracked[e.unit_number] then fronts[#fronts+1]=e end
     end
+  end
+  for _,c in ipairs(cells) do
+    local busy=active[c.id]~=nil
     for key in pairs(c.members) do
       local r=storage.robots[key]
-      -- 侧翼仅由已在射程内的成员协射，不能让它身旁的整排近战倒着跑。
       local supporting=not busy and assist[key] and not c.contacts[assist[key].e.unit_number]
       if supporting then
         issue(r,{target=assist[key].e,role="cover"},tick)
+      elseif not busy and #fronts>0 then
+        local target=reinforce(squad,r,positions[key],fronts)
+        if target then
+          issue(r,{target=target,role=target==squad.target and "siege" or "reinforce"},tick)
+          supporting=true
+        end
       end
       local engaged=busy or supporting or false
       if engaged then count=count+1 end

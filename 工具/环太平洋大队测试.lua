@@ -488,6 +488,33 @@ assert(advance>21 and units[29].solo and units[30].solo)
 assert(not squad.formation.staging and not units[1].flight)
 print("通过：两台落后 80 格以上时主力不停步，落后者独立推进")
 
+-- 前排进入战斗，后排在另一个局部分组且还没有射界。后排不能等到
+-- 敌人走到自己射程内才响应，也不能为了追上前排放弃原有越障路线。
+local function spread(block)
+  reset(30)
+  for i=22,30 do units[i].entity.position=p(-26,(i-26)*2) end
+  if block then wall(-18,-32,-17,32) end
+  bugs={{valid=true,unit_number=702,position=p(20),health=500,
+    name="big-biter",type="unit",force=enemy,surface=surface}}
+  return encounter.update(squad,0,hostile)
+end
+assert(spread(false))
+for i,r in ipairs(units) do
+  assert(r.nav.attack and r.nav.fight and r.nav.target==bugs[1] and r.nav.pace==1)
+  if i>=22 then assert(r.role=="reinforce" and not r.flight) end
+end
+local issued=stats.orders
+assert(encounter.update(squad,15,hostile) and stats.orders==issued,"未换敌时不反复打断攻击")
+assert(not spread(true))
+for i=22,30 do assert(not units[i].engaged,"隔墙不能锁死后排") end
+objects={}
+assert(encounter.update(squad,15,hostile),"清障后后排应立即投入战斗")
+bugs[1].valid=false
+assert(not encounter.update(squad,30,hostile))
+formation.march(squad,30)
+for _,r in ipairs(units) do assert(r.nav.target==target and not r.engaged) end
+print("通过：30 台分组接敌、后排同轮跟进、隔墙保护和清场后续攻")
+
 reset(30)
 local attempts=0
 local original=navigation.advance

@@ -14,6 +14,38 @@ local function write(job, tick, text, append)
   helpers.write_file(job.file, (tick-job.start).." "..text.."\n", append, job.player)
 end
 
+-- 指令没有变化时，引擎也可能连续换向。只对主动诊断的小队逐帧计数，
+-- 每秒输出一次。用四分之一秒的实际位移排除单帧坐标取整误差。
+local threshold=math.cos(math.rad(15))
+local function sample(job,tick)
+  local squad=storage.squads[job.key]
+  if not squad then return end
+  for id in pairs(squad.members) do
+    local r=storage.robots[id]
+    if r and r.entity.valid and not r.flight then
+      local m=job.motion[id] or {changes=0,turns=0}
+      job.motion[id]=m
+      local facing=math.floor((r.entity.orientation or 0)*64+.5)%64
+      if m.facing and m.facing~=facing then m.changes=m.changes+1 end
+      m.facing=facing
+      if (tick-job.start)%15==0 then
+        local p=r.entity.position
+        if m.pos then
+          local x,y=p.x-m.pos.x,p.y-m.pos.y
+          local d=math.sqrt(x*x+y*y)
+          if d>.01 then
+            if m.dx and m.dx*x+m.dy*y<d*threshold then m.turns=m.turns+1 end
+            m.dx,m.dy=x/d,y/d
+          end
+        end
+        m.pos=p
+      end
+    else
+      job.motion[id]=nil
+    end
+  end
+end
+
 local function snapshot(job, tick)
   local squad = storage.squads[job.key]
   if not squad then return false end
@@ -36,6 +68,7 @@ local function snapshot(job, tick)
       local ai = e.commandable
       local cmd = ai and ai.command
       local w=r.watch or {}
+      local m=job.motion[id] or {}
       local state = r.flight and "flight" or tick<(r.ram_at or 0) and "clear" or slots[id] and slots[id].waiting and "wait"
         or slots[id] and slots[id].yielding and "yield" or nav.attack and "fire"
         or nav.line and "line" or nav.station and "follow" or nav.planning and "queued" or nav.request and "request" or nav.retry and "retry"
@@ -43,6 +76,7 @@ local function snapshot(job, tick)
         or nav.waypoints and (nav.local_route and "astar" or "native") or nav.goal and "direct" or "hold"
       lines[#lines+1] = table.concat({"unit",ref(e),r.type,state,"cmd",cmd and cmd.type or "-",
         "target",ref(nav.target),"goal",xy(nav.goal),"age",tick-(nav.progress or tick),
+        "face64",m.facing or "-","faceChanges",m.changes or 0,"pathTurns",m.turns or 0,
         "role",r.role or "-","locked",nav.fight and 1 or 0,"intercept",xy(r.intercept),
         "gate",xy(f.gates and f.gates[id]),"airPos",xy(r.flight and r.flight.position),
         "waypoint",nav.cursor or 0,nav.waypoints and #nav.waypoints or 0,
@@ -51,6 +85,7 @@ local function snapshot(job, tick)
         "cell",r.cell or "-","solo",r.solo and 1 or 0,"pace",nav.pace or 0,"advanceAge",tick-(nav.advanced or tick),
         "obstacle",r.obstacle or "-","crossed",r.crossing and r.crossing.cursor or 0,
         "airTicks",r.flight and r.flight.duration or 0,"flight",r.flight_result or "-","landing",xy(r.flight and r.flight.to)}, " ")
+      m.changes,m.turns=0,0
     end
   end
   write(job,tick,table.concat(lines,"\n"),true)
@@ -89,6 +124,8 @@ function trace.begin(event)
   local tick, key = game.tick, robot.squad_key
   local job = {player=player.index, key=key, start=tick, file="pacific-rim-path-"..tick.."-"..key..".txt"}
   jobs[player.index], storage.traces = job, jobs
+  job.motion={}
+  sample(job,tick)
   write(job,tick,table.concat({"pacific-rim",script.active_mods[script.mod_name],"tick",tick,
     "surface",robot.entity.surface.index,"selected",robot.entity.unit_number}," "),false)
   snapshot(job,tick)
@@ -126,6 +163,7 @@ end
 
 function trace.step(tick)
   for index,job in pairs(storage.traces) do
+    sample(job,tick)
     if (tick-job.start)%15==0 then draw(job,game.get_player(index)) end
     if (tick-job.start)%60==0 then
       local player = game.get_player(index)

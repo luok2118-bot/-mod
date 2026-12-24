@@ -394,7 +394,8 @@ local function deploy(fl, tick)
       cadence.remove("robots", key)
     end
   end
-  local plan = staging.plan(entity, fl.batch, hangar.lanes(fl.batch), names, fl.slot_phase, sectors.assault(fl.zone))
+  local plan = staging.plan(entity, fl.batch, hangar.lanes(fl.batch), names, fl.slot_phase,
+    sectors.assault(fl.zone), fl.contact)
   if not plan then
     fl.slot_phase = (fl.slot_phase or 0) + 1
     return false
