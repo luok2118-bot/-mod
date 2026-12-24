@@ -35,7 +35,7 @@ local function pop(heap)
   return result
 end
 
-local function terrain(unit, origin, size, stride, avoid)
+function navigation.terrain(unit, origin, size, stride, avoid)
   local blocked, cost = {}, {}
   local box = unit.prototype.collision_box
   local hw, hh = box.right_bottom.x, box.right_bottom.y
@@ -95,7 +95,7 @@ function navigation.plan(unit, goal, radius, attempt, avoid)
   local origin = {x=floor(p.x*2+.5)/2,y=floor(p.y*2+.5)/2}
   local size = min(72, 32 + (attempt-1)*16)
   local stride = 2*size+5
-  local blocked, cost = terrain(unit, origin, size, stride, avoid)
+  local blocked, cost = navigation.terrain(unit, origin, size, stride, avoid)
   local gx, gy = (goal.x-origin.x)*2, (goal.y-origin.y)*2
   local heap, best, closed = {}, {}, {}
   local start = {x=0, y=0, id=0, g=0, h=octile(gx,gy), f=octile(gx,gy)}
@@ -119,10 +119,12 @@ function navigation.plan(unit, goal, radius, attempt, avoid)
           local id = n.id+dx+dy*stride
           if not (closed[id] or blocked[id]) and
             (k <= 4 or not (blocked[n.id+dx] or blocked[n.id+dy*stride])) then
+            -- 单位到点有停止半径。贴墙拐弯时给足底预留半格转向余量，狭缝为唯一出路时仍可走。
             local wall = blocked[id+1] or blocked[id-1] or blocked[id+stride] or blocked[id-stride]
+              or blocked[id+stride+1] or blocked[id+stride-1] or blocked[id-stride+1] or blocked[id-stride-1]
             local bend = n.dx and (dx~=n.dx or dy~=n.dy)
             local g = n.g + (k<=4 and 1 or 1+diagonal) + (cost[id] or 0)
-              + (wall and .35 or 0) + (bend and .25 or 0)
+              + (wall and 3.5 or 0) + (bend and .25 or 0)
             if not best[id] or g < best[id] then
               best[id] = g
               local h = octile(gx-x-dx,gy-y-dy)

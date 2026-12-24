@@ -86,7 +86,10 @@ function mobility.step(tick)
       local speed = robot.cruise * drive(robot.phase)
       local aiming = nav.attack and nav.target.valid
         and distance(pos, nav.target.position) <= balance[robot.type].range + 0.5
-      if aiming then robot.release_at = tick + (robot.type == "deepseek" and 36 or 15) end
+      if aiming then
+        robot.combat_until = tick + 300
+        robot.release_at = tick + (robot.type == "deepseek" and 36 or 15)
+      end
       -- 开火立即制动。离开射程后短暂保持，随后液压驱动逐渐恢复，防止在射程边缘抽动。
       robot.braced = tick < (robot.release_at or 0)
       local cap = robot.braced and (robot.type == "deepseek" and 0.14 or 0.22) or 1
@@ -198,10 +201,21 @@ function mobility.failed(event)
   if nav and not nav.request and not nav.retry then nav.failed = true end
 end
 
+-- 单机脱困的局部路点与正常寻路共用执行器，战斗仍可随时接管。
+function mobility.breakaway(robot,target,points,tick)
+  cancel(robot)
+  if not points then return end
+  local unit = robot.entity
+  local nav = {target=target, radius=math.max(3,balance[robot.type].range-1), pace=1, progress=tick}
+  robot.nav,robot.last_pos=nav,unit.position
+  storage.moving[unit.unit_number]=true
+  route(nav,points,true)
+end
+
 -- 编队路点会移动，保留战略目标以便随时切入交战。路点小幅漂移不重发命令。
-function mobility.follow(robot, target, point, tick, pace)
+function mobility.follow(robot, target, point, tick, pace, tactical)
   local unit, nav = robot.entity, robot.nav
-  if tick < (robot.bypass_until or 0) then return false end
+  if not tactical and tick < (robot.bypass_until or 0) then return false end
   if not nav or nav.target ~= target or not nav.station then
     cancel(robot)
     nav = {target = target, station = true, last = unit.position, advanced = tick}
@@ -212,8 +226,27 @@ function mobility.follow(robot, target, point, tick, pace)
   nav.pace = pace
   if distance(p,nav.last) > .4 then nav.last, nav.advanced = p, tick end
   if nav.failed or tick-nav.advanced >= 150 then
-    robot.bypass_until = tick+180
-    return false
+    if not tactical then
+      robot.bypass_until = tick+180
+      return false
+    end
+    -- 作战中不能起飞。与前线失散或正在返回后排的护卫只朝队友绕行，不追出战圈。
+    if tick < (robot.cover_retry or 0) or not unit.surface.find_tiles_filtered then return false end
+    robot.cover_retry = tick+90
+    local points = navigation.plan(unit,point,2,2)
+    if not points then return false end
+    route(nav,points,true)
+    nav.advanced,nav.destination=tick,point
+  end
+  if nav.waypoints then
+    local points,i=nav.waypoints,nav.cursor
+    while points[i] and distance(p,points[i])<=.36 do i=i+1 end
+    nav.cursor=i
+    if tactical and points[i] and distance(point,nav.destination)<6 then
+      if nav.goal~=points[i] then move(robot,nav,points[i],.21,tick) end
+      return true
+    end
+    nav.waypoints,nav.goal=nil,nil
   end
   if not nav.goal or distance(nav.goal,point) >= 2.4 or
     (distance(p,nav.goal) < 1.25 and distance(nav.goal,point) > .6) then

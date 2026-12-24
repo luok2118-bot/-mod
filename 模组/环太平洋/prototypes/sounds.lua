@@ -48,4 +48,10 @@ function sounds.door(cue)
   return sound
 end
 
+function sounds.jump(cue)
+  local sound = effect("jump-" .. cue, "game-effect", cue == "lift" and 0.43 or 0.54, 2, 0.95)
+  sound.type, sound.name = "sound", "pacific-rim-jump-" .. cue
+  return sound
+end
+
 return sounds

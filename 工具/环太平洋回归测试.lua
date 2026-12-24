@@ -102,6 +102,36 @@ do
   assert(count == 144)
   print("通过：144 张图集的尺寸、方向、帧数、投影和三条出仓路线取帧")
 end
+do
+  local files, count = {}, 0
+  local function sheet(layer, rows)
+    local path = layer.filename:gsub("__pacific%-rim__/", root)
+    if not files[path] then
+      local f=assert(io.open(path,"rb"))
+      local w,h=string.unpack(">I4I4",f:read(24),17)
+      f:close()
+      assert(w==layer.width*layer.line_length and h==layer.height*rows,path)
+      assert(w<=8192 and h<=8192,path)
+      files[path],count=h,count+1
+    end
+    assert((layer.y or 0)+layer.height*layer.frame_count/layer.line_length<=files[path])
+  end
+  for _,model in ipairs(models) do
+    for dir=0,63 do
+      for _,suffix in ipairs({"","-shadow","-light"}) do
+        local a=assert(data.raw.animation[prefix.."jump-"..model.."-"..dir..suffix])
+        assert(a.frame_count==32 and a.line_length==16 and a.y==dir%8*a.height*2)
+        assert(a.filename:find(model.."-jump"..suffix.."-"..(1+math.floor(dir/8))..".png",1,true))
+        sheet(a,16)
+      end
+    end
+  end
+  sheet(data.raw.animation[prefix.."jump-wash"],14)
+  sheet(data.raw.animation[prefix.."jump-impact"],6)
+  sheet(data.raw.animation[prefix.."jump-exhaust"],8)
+  assert(count==75)
+  print("通过：三机型 64 个方向的起降动作、投影、发光、尾流和落地共 75 张图集")
+end
 local unlocked = {}
 for _, name in ipairs({"pacific-rim", prefix .. "claude", prefix .. "deepseek"}) do
   local technology = data.raw.technology[name]
@@ -144,13 +174,18 @@ local core = data.raw["assembling-machine"][prefix .. "deployer"]
 check_sound(core.working_sound.sound)
 check_sound(data.raw.explosion[prefix .. "frontline-explosion"].sound)
 for _, cue in ipairs({"gate", "lock"}) do check_sound(data.raw.sound[prefix .. "frontline-" .. cue]) end
+for _,cue in ipairs({"lift","land"}) do
+  local clip=assert(data.raw.sound[prefix.."jump-"..cue])
+  assert(clip.aggregation.max_count==2)
+  check_sound(clip)
+end
 local files = 0
 for _ in pairs(sounds) do files = files + 1 end
-assert(files == 18)
+assert(files == 20)
 assert(not data.raw.gun["submachine-gun"].attack_parameters.damage_modifier)
 assert(data.raw.gun["rocket-launcher"].attack_parameters.cooldown == 60)
 assert(data.raw.unit["medium-biter"].attack_parameters.cooldown == 35)
-print("通过：18 个音效文件、并发限制、武器与动画同步、原版武器参数未改变")
+print("通过：20 个音效文件、并发限制、武器与动画同步、原版武器参数未改变")
 
 local upgrades = require("upgrades")
 local function research(force, weapon, chassis)
@@ -252,6 +287,10 @@ local force = {
   chart = function() charts = charts + 1 end,
 }
 local surface = {valid = true, index = 1, darkness = 0}
+prototypes = {entity = setmetatable({}, {__index=function()
+  return {collision_box={right_bottom={x=.5,y=.5}},collision_mask={layers={player=true}}}
+end})}
+surface.find_tiles_filtered = function() return {} end
 local front = {
   name = prefix .. "frontline", position = {x = 0, y = 0}, unit_number = 1, surface = surface,
   valid = true, health = 2000, max_health = 2000, force = force, get_inventory = function() return inventory end,
@@ -271,6 +310,7 @@ local paths = 0
 surface.request_path = function(request) paths = paths + 1 return paths end
 surface.entity_prototype_collides = function() return false end
 surface.find_entities_filtered = function(filter)
+  if filter.collision_mask then return {} end
   if filter.name then return {front} end
   if type(filter.type) == "table" then return {} end
   assert(filter.type == "unit-spawner")
@@ -305,7 +345,7 @@ surface.create_entity = function(t)
   end
   units, uid = units + 1, uid + 1
   t.unit_number, t.commandable, t.health, t.max_health = uid, {}, 100, 100
-  t.prototype = data.raw.unit[t.name]
+  t.prototype = prototypes.entity[t.name]
   t.commandable.set_command = function(cmd) t.commandable.command = cmd end
   t.destroy = function() t.valid, units = false, units - 1 end
   return t
@@ -597,6 +637,7 @@ surface.can_place_entity = function() return true end
 near.valid, far.valid = true, true
 local mobile, radius_checks, whole_checks = nil, 0, 0
 surface.find_entities_filtered = function(spec)
+  if spec.collision_mask then return {} end
   if spec.name then return {front} end
   if type(spec.type) == "table" then return mobile and {mobile} or {} end
   if spec.radius then radius_checks = radius_checks + 1 else whole_checks = whole_checks + 1 end

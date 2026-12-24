@@ -1,5 +1,6 @@
 -- 机甲最大碰撞框宽 1 格。按加宽后的外甲间隔出仓，防止初始阵形叠成一团。
 local spacing = require("bay").spacing
+local ground = require("ground")
 local staging = {}
 local slots = {}
 for y = -22, 17 do
@@ -22,10 +23,12 @@ local offsets = {{0, 0}, {0.5, 0}, {0, 0.5}, {0.5, 0.5}, {-0.5, -0.5}}
 function staging.plan(entity, batch, lanes, names, phase)
   local offset = offsets[(phase or 0) % #offsets + 1]
   local surface, origin, force = entity.surface, entity.position, entity.force
-  local used, cursor, plan, exits = {}, {}, {}, {}
+  local used, cursor, plan, exits, areas = {}, {}, {}, {}, {}
   local function place(stack, lane)
     local kind = stack.name:sub(#"pacific-rim-" + 1)
     local name = names[kind]
+    local shape = kind == "gpt" and 1 or 2
+    areas[shape] = areas[shape] or ground.outlet(entity,name)
     local function reserve(i, x, y, leader)
       if used[i] then return false end
       if not leader and offset ~= offsets[1] then
@@ -43,6 +46,7 @@ function staging.plan(entity, batch, lanes, names, phase)
           if math.abs(pos.x - item.position.x) <= 1 and math.abs(pos.y - item.position.y) <= 1 then return false end
         end
       end
+      if not areas[shape](pos) or surface.entity_prototype_collides(name,pos,false) then return false end
       if not surface.can_place_entity{name = name, position = pos, force = force,
         build_check_type = defines.build_check_type.script} then return false end
       used[i] = true
@@ -59,7 +63,6 @@ function staging.plan(entity, batch, lanes, names, phase)
       end
     end
     -- 每种碰撞尺寸只向外扫一遍。窄机型可以使用宽机型跳过的位置。
-    local shape = kind == "gpt" and 1 or 2
     for i = cursor[shape] or 1, #slots do
       cursor[shape] = i + 1
       if reserve(i, slots[i][1], slots[i][2]) then return true end

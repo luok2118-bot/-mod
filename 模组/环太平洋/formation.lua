@@ -1,10 +1,15 @@
 -- 队形跟随领行机甲实走的轨迹。只给前导下达远途指令，队员各自跟踪前方的队列位置。
 local mobility = require("mobility")
+local rescue = require("rescue")
 local formation = {}
 local spacing, gap = 2.65, 3.4
 
 local function length(x, y)
   return math.sqrt(x*x + y*y)
+end
+
+local function recovering(robot)
+  return robot.flight or (robot.watch and robot.watch.detached)
 end
 
 local function offset(p, fx, fy, front, side)
@@ -56,6 +61,11 @@ local function assemble(squad, tick, replacement)
       end)
       for _, slot in ipairs(line) do slots[#slots+1] = slot end
       depth = depth + gap
+    end
+  end
+  if not replacement and recovering(storage.robots[slots[1].key]) then
+    for _,slot in ipairs(slots) do
+      if not recovering(storage.robots[slot.key]) then replacement=slot.key break end
     end
   end
   if replacement then
@@ -182,7 +192,7 @@ function formation.march(squad, tick)
     total = total+d
     closest = math.min(closest,d)
     local rank = d + (robot.type=="gpt" and 0 or robot.type=="claude" and 6 or 10)
-    if rank < score then score,best = rank,slot.key end
+    if not recovering(robot) and rank < score then score,best = rank,slot.key end
   end
   local remaining = total/#f.slots
   if not f.best or remaining < f.best-.75 then f.best, f.advance = remaining, tick end
@@ -216,29 +226,30 @@ function formation.march(squad, tick)
     if robot.braced or d <= 32 then near = true end
     local nav = robot.nav
     local detour = nav and nav.target==target and (nav.request or nav.waypoints)
-    if f.assault or f.reform_at or d <= 32 or (i>1 and detour) then
-      -- 分流时放开队位约束。接敌后各机型按自身射程展开，先进入射界者不回头集结。
-      slot.waiting = nil
+    local direct = f.assault or f.reform_at or d<=32 or (i>1 and detour)
+    local goal,lag,forward,lateral
+    if not direct and i>1 then goal,lag,forward,lateral=station(f,slot,i,p) end
+    local wait = goal and lateral<2.4 and (forward<.7 or (slot.waiting and forward<2))
+    local detached = rescue.check(robot,squad,tick,wait)
+    slot.waiting = nil
+    if robot.flight then
+      -- 飞行结束前不发新行军命令，临时队位不影响其余队员。
+    elseif direct or detached then
       mobility.pursue(robot,target,tick)
-    elseif i > 1 then
-      local goal, lag, forward, lateral = station(f,slot,i,p)
+    elseif wait then
+      f.waiting = f.waiting+1
+      slot.waiting = true
+      mobility.stop(robot)
+    elseif goal then
       local pace = math.max(.22,math.min(1,(f.speed + lag*.009)/robot.cruise))
       if lag > 5 then late = late+1 end
-      if lateral < 2.4 and (forward < .7 or (slot.waiting and forward < 2)) then
-        f.waiting = f.waiting+1
-        slot.waiting = true
-        mobility.stop(robot)
-      else
-        slot.waiting = nil
-        if not mobility.follow(robot,target,goal,tick,pace) then
-          -- 队位被建筑封住时允许独立绕行，不要求队员冲墙或让全队停住。
-          f.narrow_until = tick+90
-          mobility.pursue(robot,target,tick,pace)
-        end
+      if not mobility.follow(robot,target,goal,tick,pace) then
+        f.narrow_until = tick+90
+        mobility.pursue(robot,target,tick,pace)
       end
     end
   end
-  if not f.assault and not f.reform_at then
+  if not f.assault and not f.reform_at and not recovering(guide) then
     local pace = #f.slots == 1 and 1 or f.speed/guide.cruise
     if late > #f.slots*.25 then pace = pace*.5 end
     mobility.pursue(guide,target,tick,pace)

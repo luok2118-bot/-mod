@@ -36,11 +36,13 @@ local trace = require("trace")
 local formation = require("formation")
 local mobility = require("mobility")
 local encounter = require("encounter")
+local flight = require("flight")
 
 local function init_storage()
   storage.traces = nil
   storage.frontlines = storage.frontlines or {}
   storage.robots = storage.robots or {}
+  flight.reset()
   storage.commitments, storage.paths, storage.moving = {}, {}, {}
   storage.debris = storage.debris or {}
   targeting.reset()
@@ -191,7 +193,11 @@ local function halt(squad)
   encounter.reset(squad)
   for key in pairs(squad.members) do
     local robot = storage.robots[key]
-    if robot and robot.entity.valid then mobility.stop(robot) end
+    if robot and robot.entity.valid then
+      flight.cancel(robot)
+      mobility.stop(robot)
+      robot.watch = nil
+    end
   end
 end
 
@@ -465,7 +471,7 @@ local function process_robots(tick)
         robot.detail, robot.sleeping = tier, sleeping
         if tier == 0 then lighting.clear(robot) end
       end
-      if changed or tick >= (robot.next_visual or 0) then
+      if not robot.flight and (changed or tick >= (robot.next_visual or 0)) then
         local ratio = entity.health / entity.max_health
         damage.update(robot, robot.type, ratio, true)
         if tier > 0 then lighting.robot(robot, tick, ratio, pos, tier) end
@@ -550,7 +556,7 @@ local function rebuild()
     cadence.track("robots", key, robot)
     robot.next_visual, robot.detail, robot.sleeping, robot.next_observe = nil, nil, nil, nil
     robot.next_vision, robot.last_vision_tick, robot.last_vision_pos, robot.enlisted = nil, nil, nil, nil
-    robot.bypass_until, robot.check_at = nil, nil
+    robot.bypass_until, robot.check_at, robot.watch = nil, nil, nil
     mobility.stop(robot, true)
   end
   for key, squad in pairs(storage.squads) do
@@ -652,7 +658,10 @@ script.on_event(defines.events.on_entity_damaged, function(event)
   local entity, cause = event.entity, event.cause
   local id = entity.unit_number
   local robot, fl = storage.robots[id], storage.frontlines[id]
-  if robot then robot.next_visual = 0 end
+  if robot then
+    robot.next_visual, robot.combat_until = 0, event.tick + 300
+    flight.cancel(robot)
+  end
   local squad = robot and storage.squads[robot.squad_key]
   local zone = squad and squad.zone or fl and fl.zone
   if not zone then return end
@@ -800,6 +809,7 @@ script.on_event(defines.events.on_tick, function(event)
   end
   launch(tick)
   if tick % 15 == 0 then storage.vision = {} end
+  flight.step(tick)
   process_robots(tick)
   for key in pairs(cadence.due("squads", tick)) do
     if not update_squad(key, storage.squads[key], tick) then cadence.remove("squads", key) end

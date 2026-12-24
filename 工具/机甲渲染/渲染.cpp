@@ -94,10 +94,11 @@ struct Colors {
         return best;
     }
 };
-void render(int id,bool attack,int group,const string &path,const Colors &colors){
+void render(int id,bool attack,int group,const string &path,const Colors &colors,bool jump=false){
     string model=vector<string>{"gpt","claude","deepseek"}[id];
     int frames=attack?vector<int>{32,12,64}[id]:48,cols=frames==12?12:16;
     int w=attack?224:160,h=attack?(id==2?256:224):176,rows=frames/cols*8;
+    if(jump){frames=32;cols=16;rows=16;w=176;h=224;}
     Sheet img(w,h,cols,rows),light(w/2,h/2,cols,rows),shade(SW,SH,cols,rows);
     img.palette=colors.palette;
     for(int i=0;i<256;i++)shade.palette.push_back({10,8,6,(uint8_t)i});
@@ -108,7 +109,7 @@ void render(int id,bool attack,int group,const string &path,const Colors &colors
     #pragma omp parallel for schedule(dynamic,4) reduction(+:cropped)
     for(int i=0;i<frames*8;i++){
         float heading=TAU*(group*8+i/frames)/64;
-        Mech scene(id,heading,(i%frames)/float(frames),attack);
+        Mech scene(id,heading,(i%frames)/float(jump?frames-1:frames),attack,jump);
         Renderer r(w,h,3);r.render(scene);
         img.put(r.paint,i,colors);
         light.put(r.glow,i,[](RGBA p){
@@ -123,15 +124,24 @@ void render(int id,bool attack,int group,const string &path,const Colors &colors
         };
         if(clipped(r.paint)||clipped(r.ground)||clipped(r.glow))cropped++;
     }
-    string stem=path+"/"+model+(attack?"-attack":"-walk"),end="-"+to_string(group+1)+".png";
+    string stem=path+"/"+model+(jump?"-jump":attack?"-attack":"-walk"),end="-"+to_string(group+1)+".png";
     img.save(stem+end);
     light.save(stem+"-light"+end);
     shade.save(stem+"-shadow"+end);
     printf("%s%s 边缘接触 %d 帧\n",stem.c_str(),end.c_str(),cropped);fflush(stdout);
 }
+#include "尾流.hpp"
 int main(int argc,char**argv){
     if(argc<2){fprintf(stderr,"请指定输出目录\n");return 1;}
     fs::create_directories(argv[1]);
+    if(argc>2&&string(argv[2])=="jump"){
+        for(int id=0;id<3;id++){
+            Colors palette(id);
+            for(int group=0;group<8;group++)render(id,false,group,argv[1],palette,true);
+        }
+        return 0;
+    }
+    if(argc>2&&string(argv[2])=="dust"){dust(argv[1]);jet(argv[1]);return 0;}
     for(int id=0;id<3;id++){
         Colors palette(id);
         for(int a=0;a<2;a++)for(int group=0;group<8;group++){

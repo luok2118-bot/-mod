@@ -3,6 +3,7 @@ local sectors = require("sectors")
 local mobility = require("mobility")
 local balance = require("prototypes.balance")
 local assignment = require("assignment")
+local flight = require("flight")
 local encounter = {}
 local SIGHT, LEASH, CLEAR = 32, 48, 180
 local function dist(a, b)
@@ -237,7 +238,7 @@ local function fight(robot, squad, threats, tick, assigned)
     local battle = squad.battle
     if battle.guard == robot.entity.unit_number and chosen.rear > 11 and not chosen.hit
       and dist(pos,chosen.pos) > 5 then
-      if dist(pos,battle.rear) <= 7 or not mobility.follow(robot,best,battle.rear,tick,.85) then
+      if dist(pos,battle.rear) <= 7 or not mobility.follow(robot,best,battle.rear,tick,.85,true) then
         mobility.stop(robot)
       end
       return
@@ -254,7 +255,7 @@ local function fight(robot, squad, threats, tick, assigned)
     mobility.pursue(robot, best, tick)
   elseif #threats > 0 and dist(pos,squad.battle.origin)>LEASH then
     -- 落在战圈外的队员沿战友方向接近，进入射界后再切换为攻击命令。
-    if not mobility.follow(robot,squad.battle.focus,squad.battle.origin,tick,1) then mobility.stop(robot) end
+    if not mobility.follow(robot,squad.battle.focus,squad.battle.origin,tick,1,true) then mobility.stop(robot) end
   else
     mobility.stop(robot)
   end
@@ -311,7 +312,11 @@ function encounter.update(squad, tick, hostile, immediate)
   local plan = interceptors(battle,infantry,threats)
   for key in pairs(squad.members) do
     local robot = storage.robots[key]
-    if robot and robot.entity.valid then fight(robot, squad, threats, tick, plan[key]) end
+    if robot and robot.entity.valid then
+      flight.cancel(robot)
+      robot.watch,robot.combat_until=nil,tick+300
+      fight(robot, squad, threats, tick, plan[key])
+    end
   end
   -- 交战、收尾期间，战略目标没有掉血不能作为行军受阻的证据。
   squad.progress_tick = tick

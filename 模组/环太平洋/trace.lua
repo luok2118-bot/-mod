@@ -32,13 +32,16 @@ local function snapshot(job, tick)
       local e, nav = r.entity, r.nav or {}
       local ai = e.commandable
       local cmd = ai and ai.command
-      local state = slots[id] and slots[id].waiting and "wait" or nav.attack and "fire"
+      local w=r.watch or {}
+      local state = r.flight and "flight" or slots[id] and slots[id].waiting and "wait" or nav.attack and "fire"
         or nav.station and "follow" or nav.request and "request" or nav.retry and "retry"
         or nav.waypoints and (nav.local_route and "astar" or "native") or nav.goal and "direct" or "hold"
       lines[#lines+1] = table.concat({"unit",ref(e),r.type,state,"cmd",cmd and cmd.type or "-",
         "target",ref(nav.target),"goal",xy(nav.goal),"age",tick-(nav.progress or tick),
         "waypoint",nav.cursor or 0,nav.waypoints and #nav.waypoints or 0,
-        "request",nav.request or "-", "attempt",nav.attempt or 0,"failed",nav.failed and 1 or 0}, " ")
+        "request",nav.request or "-", "attempt",nav.attempt or 0,"failed",nav.failed and 1 or 0,
+        "still",tick-(w.moved or tick),"localAge",tick-(w.since or tick),"escape",w.rounds or 0,
+        "flight",r.flight_result or "-","landing",xy(r.flight and r.flight.to)}, " ")
     end
   end
   write(job,tick,table.concat(lines,"\n"),true)

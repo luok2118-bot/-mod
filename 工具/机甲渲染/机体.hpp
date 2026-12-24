@@ -10,6 +10,8 @@ struct Mech : Scene {
     Paint coat,lens;
     bool punch,gun,rocket,firing;
     float t,hits,kick,flash;
+    bool jumping;
+    float fold;
     void ram(V a,V b,float size){
         tube(a,b,size*.62f,chrome,8);
         tube(a,mix(a,b,.51f),size,iron,8);
@@ -47,9 +49,28 @@ struct Mech : Scene {
         float raise=lift*lift*(punch?11.4f:13.2f);
         float pitch=-.32f*lift*sin(TAU*a);
         if(attacking){travel=-side*(punch?8.f:4.f);raise=pitch=0;}
+        if(jumping){
+            travel=-side*4-(12+side*6)*fold;
+            pitch=-.42f*fold;
+            raise=(15+5*side)*fold;
+        }
         V foot{side*(punch?16.f:14.f),travel,raise};
         auto heel=base.at(foot).pitch(pitch);
         boot(heel,side);
+        if(jumping){
+            // 踝侧矢量喷口。起跳与制动时加力，滑翔时缩短火焰并抬起脚掌。
+            auto nozzle=base.at(foot+V{side*9,-5,7}).pitch(-.13f*fold);
+            tube(nozzle({0,0,8}),nozzle.p,5,iron,10);
+            tube(nozzle({0,0,3}),nozzle({0,0,1}),5.6f,bronze,10);
+            tube(nozzle.p,nozzle({0,0,-5}),4.5f,black,10,1.33f);
+            float h=(33-13*fold)*(1+.11f*sin(9*t+side)+.08f*cos(13*t));
+            auto jet=nozzle.at({0,0,-5});
+            tube(jet.p,jet({0,0,-h}),4.9f,fire,9,.04f);
+            tube(jet({0,0,-.2f}),jet({0,0,-h*.7f}),5.1f,hot,10,.08f);
+            tube(jet.p,jet({0,0,-h*.42f}),5.25f,{{255,255,214},0,1},10,.2f);
+            lamp(jet({0,0,-h*.33f}),hot.rgb,25-fold*6,1.32f);
+            lamp(jet({0,0,-h*.8f}),fire.rgb,18-fold*4,.85f);
+        }
         V ankle=foot+V{0,-sin(pitch)*10,cos(pitch)*10};
         V axis=(ankle-hip).normal();
         V pole=Y-axis*Y.dot(axis);
@@ -183,6 +204,7 @@ struct Mech : Scene {
     }
     void arm(Frame f,float s,bool attacking){
         float swing=attacking?0:.20f*s*cos(t-.25f);
+        if(jumping)swing=-.24f*fold;
         float strike=s>0?hits:0;
         auto pivot=f.at({s*(punch?34.f:gun?28.f:26.f),0,7});
         // 肘部沿肩到腕的连线折叠。拳套前伸时液压缸露出活塞杆。
@@ -252,8 +274,9 @@ struct Mech : Scene {
             lamp(f({0,-19,0}),hot.rgb,23*flash,1.1f);
         }
     }
-    Mech(int id,float direction,float phase,bool attacking):coat(colors[id]),lens(visors[id]),
-        punch(id==0),gun(id==1),rocket(id==2),firing(attacking),t(TAU*phase),hits(0),kick(0),flash(0){
+    Mech(int id,float direction,float phase,bool attacking,bool jump=false):coat(colors[id]),lens(visors[id]),
+        punch(id==0),gun(id==1),rocket(id==2),firing(attacking),t(TAU*phase),hits(0),kick(0),flash(0),
+        jumping(jump),fold(jump?smooth(phase):0){
         faces.reserve(14000);
         // 预校正俯视缩短，使屏幕上正前方与地面行进矢量重合。
         float a=atan2(sin(direction)*CY,cos(direction));
@@ -270,6 +293,11 @@ struct Mech : Scene {
                 flash=1-smooth(u/.32f);
             }
         }
+        if(jumping){
+            bob=-9*(1-smooth(phase*3.1f))+2*fold;
+            sway=sin(PI*phase)*.25f;
+            twist=.27f*fold;
+        }
         V hip{3.15f*sway,2*hits,65+bob-3.6f*hits-2.4f*kick};
         auto pelvis=base.at(hip).yaw(.09f*twist);
         for(float s:{-1.f,1.f})leg(base,s,hip+V{s*12,s*twist*1.1f,0},phase+(s<0?.5f:0.f),span,attacking);
@@ -278,10 +306,20 @@ struct Mech : Scene {
         for(float s:{-1.f,1.f})bearing(pelvis.at({s*13,0,0}),s,8.5f,6);
         for(float z:{5.f,9.f,13.f})tube(pelvis({0,0,z}),pelvis({0,0,z+3.4f}),14,z==9?bronze:black,14);
         auto chest=base.at(hip+V{0,1+hits*5-kick*3,30-(rocket?5.f:0.f)})
-            .yaw(-.098f*twist+.25f*hits).roll(-.043f*sway).pitch(-.04f-.075f*hits+.075f*kick);
+            .yaw(-.098f*twist+.25f*hits).roll(-.043f*sway).pitch(-.04f-.075f*hits+.075f*kick-.24f*fold);
         torso(chest);
         for(float s:{-1.f,1.f}){
-            arm(chest,s,attacking);
+            arm(chest,s,attacking||jumping);
+            if(jumping){
+                auto pack=chest.at({s*15,-23,-7}).pitch(.10f);
+                tube(pack({0,0,11}),pack.p,6.9f,iron,12);
+                tube(pack({0,0,4}),pack({0,0,1}),7.3f,bronze,12);
+                tube(pack.p,pack({0,0,-6}),5.f,black,12,1.35f);
+                float len=39+7*cos(7*t+s)-7*fold;
+                tube(pack({0,0,-6}),pack({0,0,-len}),5.5f,fire,10,.1f);
+                tube(pack({0,0,-6}),pack({0,0,-len*.69f}),5.8f,hot,10,.12f);
+                lamp(pack({0,0,-15}),fire.rgb,20,1.4f);
+            }
             if(rocket)launcher(chest,s);
         }
     }
