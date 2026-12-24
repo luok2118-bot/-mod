@@ -80,7 +80,8 @@ local function consider(job, entity, squad, tick, hostile)
   local pos = entity.position
   local dx, dy = job.pos.x - pos.x, job.pos.y - pos.y
   local d = dx * dx + dy * dy
-  if job.dist and d >= job.dist then return end
+  if job.dist and (d > job.dist or (d == job.dist and job.best.valid
+    and (entity.unit_number or math.huge) >= job.best.unit_number)) then return end
   if sectors.eligible(squad.zone, squad.leader.force, entity, tick, hostile) then
     job.best, job.dist = entity, d
   end
@@ -108,8 +109,9 @@ end
 
 local function nearby(job, squad, tick, hostile)
   local leader, zone = squad.leader, squad.zone
-  job.pos = leader.position
-  if zone.alert and tick <= zone.alert_until then
+  local assault = sectors.assault(zone)
+  job.pos = assault and zone.center or leader.position
+  if not assault and zone.alert and tick <= zone.alert_until then
     consider(job, zone.alert, squad, tick, hostile)
     if job.best then return true end
   end
@@ -124,12 +126,17 @@ local function nearby(job, squad, tick, hostile)
 end
 
 local function search(job, squad, tick, budget, hostile)
+  -- 新建虫巢会使正在分帧构建的旧索引失效，丢弃旧候选一并重查。
+  if job.map and sectors.assault(squad.zone)
+    and job.map ~= storage.search.maps[squad.leader.surface.index] then
+    job.map, job.cursor, job.best, job.dist = nil, nil, nil, nil
+  end
   if not job.map then
     local surface, zone = squad.leader.surface, squad.zone
     local sid, r = surface.index, sectors.radii[zone.mode]
     local map = zone.map
     if r == 0 then map = storage.search.maps[sid] end
-    if not map or tick >= map.expires then
+    if not map or (not map.pending and tick >= map.expires) then
       local query = {type = "unit-spawner"}
       if r > 0 then query.position, query.radius = zone.center, r end
       map = {root = {x = -1048576, y = -1048576, size = 2097152},
@@ -154,7 +161,7 @@ local function search(job, squad, tick, budget, hostile)
   while #stack > 0 and budget > 0 do
     local node = stack[#stack]
     budget = budget - 1
-    if job.dist and lower_bound(node, job.pos) >= job.dist then
+    if job.dist and lower_bound(node, job.pos) > job.dist then
       stack[#stack], job.cursor = nil, nil
     elseif node.size <= 64 then
       local i = job.cursor or 1
@@ -171,7 +178,7 @@ local function search(job, squad, tick, budget, hostile)
         local child = node[i]
         if child then
           local d = lower_bound(child, job.pos)
-          if not job.dist or d < job.dist then
+          if not job.dist or d <= job.dist then
             if not distance or d < distance then
               if first then stack[#stack + 1] = first end
               first, distance = child, d
@@ -189,6 +196,18 @@ end
 
 local function finish(squad, target, tick, hostile, order)
   local zone = squad.zone
+  -- 全地表确实无巢才扫尾。只缓存一轮查询结果，锁定和战斗均由各队独立处理。
+  if not target and sectors.assault(zone) then
+    local leader = squad.leader
+    local job = {pos = zone.center}
+    local index = storage.search.maps[leader.surface.index]
+    if not index.sweep or tick >= index.sweep.expires then
+      index.sweep = {expires = tick+60, list = leader.surface.find_entities_filtered{
+        type = {"unit","spider-unit","turret"}}}
+    end
+    for _, e in ipairs(index.sweep.list) do consider(job,e,squad,tick,hostile) end
+    target = job.best
+  end
   local ok = sectors.accept(zone, squad.leader.force, target, tick, hostile)
   if ok then
     zone.quiet = nil
@@ -248,7 +267,7 @@ function targeting.run(tick, hostile, order)
   local state = storage.search
   if tick % 300 == 0 then
     for id, map in pairs(state.maps) do
-      if tick >= map.expires then state.maps[id] = nil end
+      if not map.pending and tick >= map.expires then state.maps[id] = nil end
     end
   end
   -- 远端建索引时，近处已接敌的小队也能立即得到命令。

@@ -260,26 +260,36 @@ local function update_squad(key, squad, tick)
     squad.next_audit = tick + (squad.sleeping and 300 or 60)
     if not select_leader(squad) then sectors.release(squad) return false end
   end
-  if squad.searching then return true end
+  if squad.searching and not (squad.battle or squad.supporting) then return true end
   local leader, target = squad.leader, squad.target
   if target and not (target.valid and is_hostile(leader.force, target.force)
-    and sectors.inside(zone, target.position) and (squad.claim or sectors.available(leader.force, target))) then
+    and sectors.inside(zone, target.position) and (sectors.assault(zone) or squad.claim or sectors.available(leader.force, target))) then
     sectors.release(squad)
     squad.target, squad.retry_at = nil, 0
   end
-  if squad.target or squad.battle then
+  if squad.target or squad.battle or squad.supporting then
     chart_squad(squad)
     local engaged = encounter.update(squad, tick, is_hostile)
     -- 防御模式的战略目标也可能是移动单位，不能让它从追击边界外重新牵走全队。
-    if squad.target and squad.ignored and (squad.ignored[target.unit_number] or 0) > tick then
+    if not sectors.assault(zone) and squad.target and squad.ignored and (squad.ignored[target.unit_number] or 0) > tick then
       squad.blacklist[target.unit_number] = squad.ignored[target.unit_number]
       sectors.release(squad)
       squad.target, squad.retry_at = nil, 0
     end
-    if engaged then return true end
+    if engaged or squad.searching then return true end
   end
   if squad.target then
     local near, remaining, closest = formation.march(squad, tick)
+    if sectors.assault(zone) then
+      for id in pairs(squad.members) do
+        local r=storage.robots[id]
+        if r and r.stranded and r.entity.valid then
+          r.stranded=nil
+          if r.solo and not (r.engaged or r.flight or r.braced) then r.entity.die() end
+        end
+      end
+    end
+    if not next(squad.members) then return false end
     if not near and zone.mode == 1 and target.type == "unit-spawner" and tick >= (squad.intercept_at or 0) then
       squad.intercept_at = tick + 60
       local urgent = targeting.intercept(squad, tick, is_hostile)
@@ -294,11 +304,32 @@ local function update_squad(key, squad, tick)
     if not squad.last_health or target.health < squad.last_health then squad.progress_tick = tick end
     squad.last_health = target.health
     if tick - squad.progress_tick < ATTACK_STUCK_TIMEOUT then return true end
+    if sectors.assault(zone) then
+      -- 长期无进展只重算队形。每台机甲保留自己的脱困进度和已提交的航段。
+      squad.formation, squad.progress_tick = nil, tick
+      return true
+    end
     squad.blacklist[target.unit_number] = tick + BLACKLIST_TICKS
   elseif not target and tick < squad.retry_at then
     return true
   end
-  if target then halt(squad) end
+  if target then
+    if sectors.assault(zone) or squad.battle or squad.supporting then
+      -- 主力拆巢不应把后方成员的脱困计时和独立突击资格一起清零。
+      squad.formation=nil
+      for id in pairs(squad.members) do
+        local r = storage.robots[id]
+        if r and r.entity.valid and not r.engaged then
+          flight.cancel(r)
+          mobility.stop(r)
+          r.crossing,r.clearing=nil,nil
+          if r.watch then r.watch.obstructed=nil end
+        end
+      end
+    else
+      halt(squad)
+    end
+  end
   sectors.release(squad)
   squad.target = nil
   if tick < (zone.quiet or 0) then
@@ -309,7 +340,7 @@ local function update_squad(key, squad, tick)
   return true
 end
 
-local function start_batch(fl, core)
+local function start_batch(fl, core, tick)
   local size = fl.caps.gpt + fl.caps.claude + fl.caps.deepseek
   if size == 0 then
     fl.state = "disabled"
@@ -322,6 +353,10 @@ local function start_batch(fl, core)
       fl.state = "gathering"
       return
     end
+  end
+  if sectors.assault(fl.zone) and not targeting.ready(fl, tick, is_hostile) then
+    fl.state = "standby"
+    return
   end
   local batch = {}
   for _, kind in ipairs(TYPE_ORDER) do
@@ -357,7 +392,7 @@ local function deploy(fl, tick)
       cadence.remove("robots", key)
     end
   end
-  local plan = staging.plan(entity, fl.batch, hangar.lanes(fl.batch), names, fl.slot_phase)
+  local plan = staging.plan(entity, fl.batch, hangar.lanes(fl.batch), names, fl.slot_phase, sectors.assault(fl.zone))
   if not plan then
     fl.slot_phase = (fl.slot_phase or 0) + 1
     return false
@@ -410,7 +445,7 @@ local function advance_frontline(fl, tick)
   local core = ensure_core(fl)
   if not core then return end
   if not fl.batch then
-    start_batch(fl, core)
+    start_batch(fl, core, tick)
     return
   end
   if not fl.finished then
@@ -557,6 +592,7 @@ local function rebuild()
     robot.next_visual, robot.detail, robot.sleeping, robot.next_observe = nil, nil, nil, nil
     robot.next_vision, robot.last_vision_tick, robot.last_vision_pos, robot.enlisted = nil, nil, nil, nil
     robot.bypass_until, robot.check_at, robot.watch = nil, nil, nil
+    robot.jump_after, robot.previous_jump, robot.flight_result = nil, nil, nil
     mobility.stop(robot, true)
   end
   for key, squad in pairs(storage.squads) do
@@ -575,7 +611,7 @@ local function rebuild()
     cadence.track("squads", key, squad)
     -- 先重建全队和目标名额。下一轮调度自动发出新指令，不沿用旧路径或索敌队列。
     local target, leader = squad.target, squad.leader
-    if target and target.valid and target.surface == leader.surface
+    if not sectors.assault(zone) and target and target.valid and target.surface == leader.surface
       and sectors.accept(zone, leader.force, target, game.tick, is_hostile) then
       sectors.claim(squad, target)
       squad.progress_tick, squad.last_dist, squad.last_health = game.tick, nil, target.health
@@ -689,7 +725,8 @@ on_event("on_biter_base_built", function(event)
   for _, fl in pairs(storage.frontlines) do
     local zone = fl.zone
     if zone and zone.surface == e.surface.index and sectors.inside(zone, e.position) then
-      zone.map, zone.quiet = nil, nil
+      zone.map, zone.quiet, zone.renew = nil, nil, nil
+      if sectors.assault(zone) then fl.contact = nil end
     end
   end
 end)

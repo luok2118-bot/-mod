@@ -4,6 +4,7 @@ local mobility = require("mobility")
 local balance = require("prototypes.balance")
 local assignment = require("assignment")
 local flight = require("flight")
+local rescue = require("rescue")
 local encounter = {}
 local SIGHT, LEASH, CLEAR = 32, 48, 180
 local function dist(a, b)
@@ -55,16 +56,27 @@ end
 
 function encounter.reset(squad)
   squad.battle, squad.incoming, squad.contacts, squad.scan_at = nil, nil, nil, nil
-  squad.ignored, squad.last_response = nil, nil
+  squad.ignored, squad.cells, squad.supporting = nil, nil, nil
+  for id in pairs(squad.members) do
+    local r = storage.robots[id]
+    if r then
+      r.engaged, r.cell, r.last_response = nil, nil, nil
+      r.isolated, r.solo, r.boost, r.stranded = nil, nil, nil, nil
+      r.crossing, r.obstacle_at, r.clearing = nil, nil, nil
+    end
+  end
 end
 
 local function describe(squad, e, tick)
   local p, closest, rear, origin = e.position, math.huge, math.huge
+  local firing = false
   for key in pairs(squad.members) do
     local robot = storage.robots[key]
     if robot and robot.entity.valid then
       local pos = robot.entity.position
       local d = dist(pos, p)
+      if d <= balance[robot.type].range+.5 and robot.nav and robot.nav.target == e
+        and robot.nav.attack then firing = true end
       if d < closest then closest, origin = d, pos end
       if robot.type ~= "gpt" then rear = math.min(rear, d) end
     end
@@ -76,13 +88,15 @@ local function describe(squad, e, tick)
   local battle = squad.battle
   local tracked = battle and battle.tracked[e.unit_number]
   if closest > (hit and LEASH or tracked and 38 or SIGHT) then return end
-  if battle and dist(battle.origin, p) > LEASH then
+  -- 总攻追击以仍在交换火力为准。直接受击可在原交战范围外开辟新火力点。
+  local locked = sectors.assault(squad.zone) and (hit or firing)
+  if not locked and battle and dist(battle.origin, p) > LEASH then
     -- 离开首次接敌点后不立刻追着同一只虫重新建立战场。
     squad.ignored = squad.ignored or {}
     squad.ignored[e.unit_number] = tick + CLEAR * 2
     return
   end
-  if squad.ignored and (squad.ignored[e.unit_number] or 0) > tick then return end
+  if not locked and squad.ignored and (squad.ignored[e.unit_number] or 0) > tick then return end
   -- 水面另一侧、封闭墙后的敌人不能一直冻结行军。受击、目标掉血和实际接近均算进展。
   local progress = tracked or {tick = tick, hp = e.health, best = closest}
   if hit or e.health < progress.hp or closest < progress.best - 0.5 then
@@ -94,13 +108,13 @@ local function describe(squad, e, tick)
     progress.closing = .55*(progress.closing or 0)+.45*math.max(-.25,math.min(.25,speed))
   end
   progress.hp,progress.seen,progress.rear = e.health,tick,rear
-  if tick - progress.tick >= 900 then
+  if not locked and tick - progress.tick >= 900 then
     squad.ignored = squad.ignored or {}
     squad.ignored[e.unit_number] = tick + 600
     return
   end
   return {e = e, progress = progress, pos = p, origin = origin, closest = closest, rear = rear,
-    hit = hit, ranged = e.type == "turret" or e.name:find("spitter", 1, true),
+    hit = hit, locked = locked, ranged = e.type == "turret" or e.name:find("spitter", 1, true),
     heavy = e.type == "spider-unit" or e.health >= 300}
 end
 
@@ -192,7 +206,7 @@ local function interceptors(battle, infantry, threats)
       local t = threats[(j-1)%count+1]
       local d = dist(p,t.pos)
       local cost_here = 100000
-      if d<=LEASH and (inside or d<=balance.gpt.range) then
+      if d<=LEASH and (t.locked or inside or d<=balance.gpt.range) then
         local urgent = t.rear<20 and math.max(0,t.progress.closing or 0)*65 or 0
         cost_here = d - score(r,t,d) - urgent + math.floor((j-1)/count)*60
       end
@@ -215,12 +229,13 @@ local function fight(robot, squad, threats, tick, assigned)
     local d = dist(pos, target.position)
     if d <= range then
       best, points = target, model == "deepseek" and 36 or 0
+      if sectors.assault(squad.zone) then points = points + 400 end
       if target.health < 80 then points = points - 35 end
     end
   end
   for _, t in ipairs(threats) do
     local d = dist(pos, t.pos)
-    if d <= LEASH and (dist(squad.battle.origin, pos) <= LEASH or d <= range) then
+    if d <= LEASH and (t.locked or dist(squad.battle.origin, pos) <= LEASH or d <= range) then
       -- 有能打到的目标时保持火线，不为另一侧的高价值目标放弃射界。
       local value = score(robot, t, d)
       if t.hit and t.hit.rear and squad.battle.guard == robot.entity.unit_number then
@@ -231,12 +246,13 @@ local function fight(robot, squad, threats, tick, assigned)
         value = value - math.min(45, 25*t.guns/math.max(1,math.ceil(t.e.health/24)))
       end
       if model ~= "gpt" and d > range then value = value - 150 end
+      if sectors.assault(squad.zone) and d <= range then value = value + 400 end
       if value > points then best, points, chosen = t.e, value, t end
     end
   end
   if chosen and model == "gpt" then
     local battle = squad.battle
-    if battle.guard == robot.entity.unit_number and chosen.rear > 11 and not chosen.hit
+    if not sectors.assault(squad.zone) and battle.guard == robot.entity.unit_number and chosen.rear > 11 and not chosen.hit
       and dist(pos,chosen.pos) > 5 then
       if dist(pos,battle.rear) <= 7 or not mobility.follow(robot,best,battle.rear,tick,.85,true) then
         mobility.stop(robot)
@@ -252,7 +268,10 @@ local function fight(robot, squad, threats, tick, assigned)
     if chosen and model == "deepseek" and dist(pos, chosen.pos) <= range then
       chosen.rockets = (chosen.rockets or 0) + 1
     end
+    if dist(pos,best.position)>range then rescue.breach(robot,best.position,tick) end
     mobility.pursue(robot, best, tick)
+  elseif sectors.assault(squad.zone) and target and target.valid then
+    mobility.pursue(robot, target, tick)
   elseif #threats > 0 and dist(pos,squad.battle.origin)>LEASH then
     -- 落在战圈外的队员沿战友方向接近，进入射界后再切换为攻击命令。
     if not mobility.follow(robot,squad.battle.focus,squad.battle.origin,tick,1,true) then mobility.stop(robot) end
@@ -261,23 +280,7 @@ local function fight(robot, squad, threats, tick, assigned)
   end
 end
 
-function encounter.update(squad, tick, hostile, immediate)
-  if not immediate and tick >= (squad.scan_at or 0) then
-    squad.contacts = scan(squad, hostile)
-    squad.scan_at = tick + 30
-    if squad.ignored then
-      for id, expiry in pairs(squad.ignored) do
-        if tick >= expiry then squad.ignored[id] = nil end
-      end
-    end
-  end
-  local contacts = squad.contacts or {}
-  if squad.incoming then
-    for id, hit in pairs(squad.incoming) do
-      if tick <= hit.until_tick and hit.source.valid then contacts[id] = hit.source
-      else squad.incoming[id] = nil end
-    end
-  end
+local function engage(squad, contacts, tick, hostile)
   local threats, nearest, tracked = {}, nil, {}
   for id, e in pairs(contacts) do
     if threat(squad, e, hostile) then
@@ -297,13 +300,13 @@ function encounter.update(squad, tick, hostile, immediate)
     -- 同一轮首次发现的两群敌人可能分处队伍两端，追击边界同样适用于首轮。
     for i = #threats, 1, -1 do
       local t = threats[i]
-      if dist(battle.origin, t.pos) > LEASH then table.remove(threats, i)
+      if not t.locked and dist(battle.origin, t.pos) > LEASH then table.remove(threats, i)
       else tracked[t.e.unit_number] = t.progress end
     end
     battle.last, battle.tracked = tick, tracked
   elseif not battle then
     return false
-  elseif tick - battle.last >= CLEAR then
+  elseif sectors.assault(squad.zone) or tick - battle.last >= CLEAR then
     squad.battle = nil
     squad.last_dist, squad.progress_tick = nil, tick
     return false
@@ -315,12 +318,116 @@ function encounter.update(squad, tick, hostile, immediate)
     if robot and robot.entity.valid then
       flight.cancel(robot)
       robot.watch,robot.combat_until=nil,tick+300
+      robot.crossing,robot.clearing,robot.boost,robot.stranded=nil,nil,nil,nil
       fight(robot, squad, threats, tick, plan[key])
     end
   end
-  -- 交战、收尾期间，战略目标没有掉血不能作为行军受阻的证据。
-  squad.progress_tick = tick
   return true
+end
+
+-- 按固定半径围绕真实成员分区。固定锚点避免一长串掉队者把两个战场串成一个。
+-- 上一轮的锚点优先保留，加入半径小于离开半径，防止边缘队员反复重编。
+local function partition(squad)
+  local ids, cells, by_id = {}, {}, {}
+  for id in pairs(squad.members) do
+    local r = storage.robots[id]
+    if r and r.entity.valid then ids[#ids+1] = id end
+  end
+  table.sort(ids)
+  local function create(id, battle)
+    local e = storage.robots[id].entity
+    local c = {id=id, leader=e, members={}, zone=squad.zone, target=squad.target,
+      incoming=squad.incoming, battle=battle, ignored=squad.ignored}
+    cells[#cells+1], by_id[id] = c, c
+    return c
+  end
+  for _,id in ipairs(ids) do
+    if squad.cells and squad.cells[id] then create(id,squad.cells[id]) end
+  end
+  for _,id in ipairs(ids) do
+    local r = storage.robots[id]
+    local p = r.entity.position
+    local winner, best = by_id[r.cell], 20
+    if not winner or dist(p,winner.leader.position)>24 then
+      winner = nil
+      for _,c in ipairs(cells) do
+        local d = dist(p,c.leader.position)
+        if d<=best then winner,best=c,d end
+      end
+    end
+    local c = winner or create(id)
+    c.members[id], r.cell = true,c.id
+  end
+  return ids, cells, by_id
+end
+
+function encounter.update(squad, tick, hostile, immediate)
+  if not immediate and tick >= (squad.scan_at or 0) then
+    squad.contacts = scan(squad, hostile)
+    squad.scan_at = tick + 30
+    if squad.ignored then
+      for id, expiry in pairs(squad.ignored) do
+        if tick >= expiry then squad.ignored[id] = nil end
+      end
+    end
+  end
+  local contacts = squad.contacts or {}
+  if squad.incoming then
+    for id, hit in pairs(squad.incoming) do
+      if tick <= hit.until_tick and hit.source.valid then contacts[id] = hit.source
+      else squad.incoming[id] = nil end
+    end
+  end
+  if not squad.battle and not squad.supporting and not next(contacts) then return false end
+  local ids, cells, by_id = partition(squad)
+  local active, assist, count, primary = {}, {}, 0
+  -- 每个敌人只牵动离它最近的一组，其他组仅在自己射程内协助开火。
+  for _,cell in ipairs(cells) do cell.contacts={} end
+  for id,e in pairs(contacts) do
+    if threat(squad,e,hostile) then
+      local nearest, best = nil, math.huge
+      local hit = squad.incoming and squad.incoming[id]
+      for _,key in ipairs(ids) do
+        local r = storage.robots[key]
+        local d = dist(r.entity.position,e.position)
+        if d < best then nearest, best = r.cell,d end
+        if hit and hit.victim==key then by_id[r.cell].contacts[id] = e end
+        if d <= balance[r.type].range and not r.flight then
+          local cost=d-(r.nav and r.nav.target==e and 8 or 0)
+          if not assist[key] or cost<assist[key].cost then assist[key]={e=e,cost=cost} end
+        end
+      end
+      if nearest then by_id[nearest].contacts[id] = e end
+    end
+  end
+  for _,c in ipairs(cells) do
+    local busy=engage(c,c.contacts,tick,hostile)
+    if c.ignored then squad.ignored=c.ignored end
+    if busy then
+      active[c.id]=c.battle
+      if not primary or c.members[squad.leader.unit_number] then primary=c.battle end
+    end
+    for key in pairs(c.members) do
+      local r=storage.robots[key]
+      -- 侧翼仅由已在射程内的成员协射，不能让它身旁的整排近战倒着跑。
+      local supporting=not busy and assist[key] and not c.contacts[assist[key].e.unit_number]
+      if supporting then
+        r.watch,r.crossing,r.clearing,r.boost,r.stranded=nil,nil,nil,nil,nil
+        r.combat_until=tick+300
+        mobility.pursue(r,assist[key].e,tick)
+      end
+      local engaged=busy or supporting or false
+      if engaged then count=count+1 end
+      if r.engaged and not engaged and not squad.target then mobility.stop(r) end
+      if engaged ~= (r.engaged or false) then squad.formation=nil end
+      r.engaged=engaged or nil
+      if not busy then r.cell=nil end
+    end
+  end
+  squad.cells, squad.battle, squad.supporting = active, primary, count>0 and not primary or nil
+  -- 后卫的战斗不能重置主力前进计时，也不能覆盖主力命令。
+  if count>0 and count==#ids then squad.progress_tick=tick return true end
+  return false
 end
 
 function encounter.hit(squad, robot, source, tick, hostile)
@@ -332,12 +439,14 @@ function encounter.hit(squad, robot, source, tick, hostile)
   if squad.ignored and dist(source.position, robot.entity.position) <= SIGHT then
     squad.ignored[id] = nil
   end
-  squad.incoming[id] = {source = source, until_tick = tick + 60,
+  squad.incoming[id] = {source = source, victim = robot.entity.unit_number, until_tick = tick + 60,
     rear = robot.type ~= "gpt" or (prior and prior.rear)}
-  if squad.last_response == tick then return end
-  squad.last_response = tick
-  if encounter.update(squad, tick, hostile, true) then
-    squad.searching, squad.sleeping = nil, nil
+  if robot.last_response == tick then return end
+  robot.last_response = tick
+  encounter.update(squad, tick, hostile, true)
+  if squad.battle or squad.supporting then
+    squad.sleeping = nil
+    if squad.target then squad.searching = nil end
   end
 end
 

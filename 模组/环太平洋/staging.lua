@@ -20,7 +20,7 @@ end)
 -- 堵塞后平移采样格，重试时覆盖窄通道边缘。坡道上的领队始终保持与出仓动画对齐。
 local offsets = {{0, 0}, {0.5, 0}, {0, 0.5}, {0.5, 0.5}, {-0.5, -0.5}}
 
-function staging.plan(entity, batch, lanes, names, phase)
+function staging.plan(entity, batch, lanes, names, phase, enclosed)
   local offset = offsets[(phase or 0) % #offsets + 1]
   local surface, origin, force = entity.surface, entity.position, entity.force
   local used, cursor, plan, exits, areas = {}, {}, {}, {}, {}
@@ -28,7 +28,7 @@ function staging.plan(entity, batch, lanes, names, phase)
     local kind = stack.name:sub(#"pacific-rim-" + 1)
     local name = names[kind]
     local shape = kind == "gpt" and 1 or 2
-    areas[shape] = areas[shape] or ground.outlet(entity,name)
+    areas[shape] = areas[shape] or ground.outlet(entity,name,enclosed)
     local function reserve(i, x, y, leader)
       if used[i] then return false end
       if not leader and offset ~= offsets[1] then

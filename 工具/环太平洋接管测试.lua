@@ -219,7 +219,7 @@ print("通过：原队丢失后重编、拆除后战区保留、就近托管、�
 storage,game.surfaces={robots={},squads={}},{}
 local pathworld=world()
 local guide=unit(pathworld,1,0,force,"gpt")
-local waiting=unit(pathworld,2,15,force,"claude")
+local waiting=unit(pathworld,2,7,force,"claude")
 local objective=nest(pathworld,601,95)
 storage.squads[1]={members={[1]=true,[2]=true},target=objective}
 events.change()
@@ -234,7 +234,8 @@ run(570)
 assert(storage.paths[77]==1 and guide.issued==issued and waiting.issued==held)
 run(165)
 assert(not storage.paths[77] and guide.commandable.command.destination==objective.position)
-assert(guide.issued==issued+1 and waiting.issued==held and pathworld.scans==1)
+assert(guide.issued==issued+1 and waiting.issued==held+1 and pathworld.scans==1)
+assert(storage.squads[1].formation.guide==2 and waiting.commandable.command.destination==objective.position)
 events.on_script_path_request_finished{id=77,path={{position={x=-999,y=0}}},tick=game.tick}
 assert(not storage.robots[1].nav.waypoints)
-print("通过：寻路等候正常，超时后自动恢复，迟到的路径失效，超前队员保持等待")
+print("通过：寻路等候正常，超时后自动恢复，迟到的路径失效，超前队员接替失速领队")

@@ -210,3 +210,62 @@ for cycle=1,68 do
 end
 assert(squad.target==spare and not storage.commitments[1][100] and squad.blacklist[100]>game.tick)
 print("通过：重复经过相同路点时释放原目标名额并换巢")
+
+-- 从老档接手的总攻队伍要按前线坐标选巢。最近巢即使被三队占用且在旧排除表中也要进攻。
+setup()
+local zone=squad.zone
+zone.mode,zone.center=5,pos(0)
+zone.blacklist[nest.unit_number]=99999
+zone.alert,zone.alert_until=bug(150,-80,10),99999
+for _,r in ipairs(team) do r.entity.position=pos(160) end
+squad.target=spare
+events.change()
+storage.commitments[1]={[nest.unit_number]=3}
+run(30)
+assert(squad.target==nest and not squad.claim and storage.commitments[1][100]==3)
+assert(team[1].entity.order.destination==nest.position)
+run(3900)
+assert(squad.target==nest and zone.blacklist[100]==99999 and not squad.sleeping)
+-- 实际交火跨过旧战圈，不能因追击距离或超时强迫撤退。
+local pursuer=bug(191,159,10000)
+swarm={pursuer}
+hit(1,pursuer)
+for i=1,80 do
+  for _,r in ipairs(team) do r.entity.position=pos(160+i) end
+  pursuer.position=pos(161+i)
+  hit(1,pursuer)
+  run(15)
+  assert(team[1].nav.attack and team[1].nav.target==pursuer and squad.target==nest)
+end
+pursuer.valid=false
+run(15)
+assert(not squad.battle and team[1].nav.target==nest)
+nest.valid=false
+run(30)
+assert(squad.target==spare and not squad.claim)
+print("通过：总攻按前线距离选巢，无视配额、旧排除表和其他队的警报，持续交火跨越旧追击边界")
+
+-- 主力压制虫巢，独立队员只能原地反复重试。仅在所有救援均失败后计入正常阵亡。
+setup()
+squad.zone.mode=5
+squad.zone.center=pos(0)
+team[3].entity.position=pos(-90)
+local losses=0
+team[3].entity.die=function()
+  losses=losses+1
+  events.on_entity_died{entity=team[3].entity,tick=game.tick}
+  team[3].entity.valid=false
+end
+events.change()
+for i=1,115 do
+  run(60)
+  for id in pairs(storage.paths) do finish(id,{}) end
+end
+assert(losses==0 and team[3].solo and squad.target==nest)
+for i=1,15 do
+  run(60)
+  for id in pairs(storage.paths) do finish(id,{}) end
+end
+assert(losses==1 and not squad.members[3] and storage.reports[1].total.lost==1)
+assert(team[1].entity.valid and team[2].entity.valid and squad.target==nest)
+print("通过：孤立成员反复尝试脱困，两分钟仍无进展才自毁，正常记损且不波及主力")

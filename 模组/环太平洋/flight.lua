@@ -1,20 +1,19 @@
--- 只在脱困时短跳。保留原实体、受击判定和战报，直到触地复查通过才提交位置。
+-- 只跨越真实障碍，空中时间由实际航程决定。保留原实体、受击判定和战报，直到触地复查通过才提交位置。
 local ground = require("ground")
 local mobility = require("mobility")
 local damage = require("damage")
 local lighting = require("lighting")
 local flight = {}
-local WINDUP, AIR, COOLDOWN = 12,64,1800
+local WINDUP, HALF, COOLDOWN = 12,32,60
 local prefix = "pacific-rim-jump-"
 
-local function safe(robot,squad,tick,p,q)
+local function safe(robot,squad,tick)
   local e = robot.entity
   local nav = robot.nav
-  if not (squad and squad.target and squad.target.valid) or squad.battle or squad.sleeping
+  if not (squad and squad.target and squad.target.valid) or robot.engaged or squad.sleeping
     or squad.searching or squad.revision~=squad.zone.revision or robot.braced
     or (nav and nav.attack) or tick<(robot.combat_until or 0) then return false end
-  -- 覆盖两端和整条飞行线，包括战区边界以外、尚未进入本队威胁表的虫群。
-  local center = {x=(p.x+q.x)*.5,y=(p.y+q.y)*.5}
+  -- 当前武器、受击冷却和起飞点附近的真实威胁决定禁飞。远岸守军不能封锁整片水面。
   local hostiles = {}
   for _,force in pairs(game.forces) do
     if force~=e.force and not e.force.get_friend(force) and not e.force.get_cease_fire(force) then
@@ -22,8 +21,8 @@ local function safe(robot,squad,tick,p,q)
     end
   end
   if #hostiles==0 then return true end
-  return e.surface.count_entities_filtered{position=center,radius=38,force=hostiles,limit=1,
-    type={"unit","spider-unit","unit-spawner","turret","ammo-turret","electric-turret",
+  return e.surface.count_entities_filtered{position=e.position,radius=12,force=hostiles,limit=1,
+    type={"unit","spider-unit","turret","ammo-turret","electric-turret",
       "fluid-turret","character","spider-vehicle","car"}}==0
 end
 
@@ -33,19 +32,28 @@ local function cloud(e,name,pos,duration)
 end
 
 local function draw(f,e,frame)
-  local u = frame/(AIR-1)
-  local h = (2.1+.065*f.distance)*4*u*(1-u)
-  local t = u*u*(3-2*u)
+  local finish=f.duration-1-frame
+  local ramp=math.min(frame,finish,HALF-1)
+  local v=ramp/(HALF-1)
+  local h=math.min(3.6,2.1+.065*f.distance)*v*(2-v)
+  -- 首尾各 32 帧加减速，巡航段匀速。喷焰保持完整循环，姿态只在高空帧间微动。
+  local t=(frame-ramp+.5*ramp*v)/(f.duration-HALF)
+  if finish<HALF-1 then t=1-.5*finish*v/(f.duration-HALF) end
+  local pose=ramp
+  if frame>=HALF and finish>=HALF then
+    local cycles=math.floor((f.duration-63)/40+.5)
+    pose=31-math.floor(1.5*(1-math.cos(2*math.pi*cycles*(frame-31)/(f.duration-63)))+.5)
+  end
   local x,y = f.from.x+f.dx*t, f.from.y+f.dy*t
   local pos = {x=x,y=y-h}
   local function layer(key,suffix,point,level,stream)
     local obj = f.layers[key]
-    local index = stream and frame or math.min(frame,AIR-1-frame)
+    local index = stream and frame%64 or pose
     if obj and obj.valid then
       obj.target, obj.animation_frame = point,index
     else
       obj=rendering.draw_animation{surface=e.surface,animation=stream and prefix.."exhaust" or f.name..suffix,target=point,
-        render_layer=level,animation_frame=index,animation_speed=0,time_to_live=AIR+2}
+        render_layer=level,animation_frame=index,animation_speed=0,time_to_live=f.duration+2}
       f.layers[key]=obj
     end
     return obj
@@ -54,7 +62,7 @@ local function draw(f,e,frame)
   local opacity=1-h*.17
   shadow.color={r=opacity,g=opacity,b=opacity,a=opacity}
   -- 与机体渲染器共用屈膝曲线和相机投影，喷流从左右脚各自的喷嘴出发。
-  local v=math.min(frame,AIR-1-frame)/31
+  v=pose/31
   local fold=v*v*(3-2*v)
   for _,side in ipairs({-1,1}) do
     local a=side*f.ankle
@@ -71,7 +79,7 @@ local function draw(f,e,frame)
     light.target,light.intensity={x=x,y=y},.76-.16*h+.05*math.cos(frame*2.4)
   else
     f.layers.light=rendering.draw_light{sprite="pacific-rim-pool-light",target=f.from,
-      surface=e.surface,color={r=1,g=.5,b=.16},intensity=.82,scale=.62,time_to_live=AIR+2}
+      surface=e.surface,color={r=1,g=.5,b=.16},intensity=.82,scale=.62,time_to_live=f.duration+2}
   end
 end
 
@@ -95,22 +103,28 @@ function flight.reset()
   storage.flights={}
 end
 
-function flight.try(robot,squad,tick,goal)
+function flight.try(robot,squad,tick,goal,block)
   local e=robot.entity
   local p=e.position
-  local w,nav=robot.watch,robot.nav
-  if not (w and w.detached and w.checked and w.rounds>=2) or robot.flight
-    or tick<(robot.jump_after or 0) or (nav and (nav.request or nav.busy))
-    or not safe(robot,squad,tick,p,p) then return false end
+  local w=robot.watch
+  if not (w and w.obstructed and tick-w.obstructed>=60) or robot.flight
+    or tick<(robot.jump_after or 0)
+    or not safe(robot,squad,tick) then
+    robot.crossing=nil
+    return false
+  end
   local function reserved(q)
     for _,other in pairs(storage.flights) do
       if other.surface==e.surface.index and (q.x-other.to.x)^2+(q.y-other.to.y)^2<6.25 then return true end
     end
     return false
   end
-  local q=ground.landing(e,goal,reserved,robot.previous_jump)
-  if not q then robot.flight_result="no-landing" return false end
-  if not safe(robot,squad,tick,p,q) then return false end
+  local q,probe=ground.landing(e,goal,reserved,robot.previous_jump,robot.crossing,block)
+  robot.crossing=probe
+  if not q then
+    robot.flight_result=probe and "survey" or "no-landing"
+    return false
+  end
   local dx,dy=q.x-p.x,q.y-p.y
   local dir=math.floor((math.atan2 or math.atan)(dx,-dy)*32/math.pi+.5)%64
   local heading=dir*math.pi/32
@@ -121,9 +135,10 @@ function flight.try(robot,squad,tick,goal)
   local f={id=e.unit_number,from=p,to=q,start=tick,surface=e.surface.index,target=squad.target,
     ankle=robot.type=="gpt" and 25 or 23,cos=math.cos(angle),sin=math.sin(angle),
     dx=dx,dy=dy,distance=math.sqrt(dx*dx+dy*dy),name=prefix..robot.type.."-"..dir,layers={}}
+  f.duration=math.max(HALF*2,math.ceil(f.distance/.16))
   robot.flight,storage.flights[f.id]=f,f
-  robot.jump_after,robot.flight_result=tick+300,"lift"
-  f.wash=cloud(e,"wash",p,112)
+  robot.jump_after,robot.flight_result=tick+120,"lift"
+  f.wash=cloud(e,"wash",p,f.duration+48)
   e.surface.play_sound{path=prefix.."lift",position=p}
   return true
 end
@@ -136,20 +151,25 @@ function flight.step(tick)
     local frame=tick-f.start-WINDUP
     if not (squad and squad.members[id] and e and e.valid and e.surface.index==f.surface)
       or squad.target~=f.target or (e.position.x-f.from.x)^2+(e.position.y-f.from.y)^2>.25
-      or not safe(robot,squad,tick,f.from,f.to) then
+      or not safe(robot,squad,tick) then
       clear(id,robot,f,false)
-    elseif frame>=AIR then
+    elseif frame>=f.duration then
       local ok=ground.recheck(e,f.to) and e.teleport(f.to,nil,false,false,defines.build_check_type.script)
       clear(id,robot,f,ok)
       if ok then
         robot.jump_after,robot.previous_jump,robot.flight_result=tick+COOLDOWN,f.from,"land"
         robot.phase,robot.last_pos,robot.bypass_until=0,nil,tick+180
+        robot.stranded,robot.obstacle_at=nil,nil
         if squad.formation and squad.formation.guide==id then squad.formation=nil end
         squad.next_audit=0
         cloud(e,"impact",e.position,48)
         e.surface.play_sound{path=prefix.."land",position=e.position}
       end
     elseif frame>=0 then
+      if f.duration>64 and f.wash.valid then
+        if frame==32 then f.wash.animation_speed=0 end
+        if frame==f.duration-32 then f.wash.animation_speed=1 end
+      end
       draw(f,e,frame)
     end
   end

@@ -130,3 +130,81 @@ local attacker=threat(13,rear.entity.position.x-2,rear.entity.position.y)
 encounter.hit(team,rear,attacker,tick+1,hostile)
 assert(team.battle.focus==attacker and guard.nav.target==attacker)
 print("通过：分线拦截、后排贴身护卫和受击优先集火")
+
+-- 后卫与主力相隔 60 格，同一 tick 两头同时挨打，彼此不能抢走对方的响应。
+reset()
+run(450)
+local tail=storage.robots[10]
+local head=storage.robots[team.formation.guide]
+tail.entity.position={x=head.entity.position.x-60,y=head.entity.position.y}
+local rearBug=threat(20,tail.entity.position.x-1,tail.entity.position.y)
+local headBug=threat(21,head.entity.position.x+1,head.entity.position.y)
+local previous=head.entity.position.x
+encounter.hit(team,tail,rearBug,tick,hostile)
+assert(tail.engaged and tail.nav.attack and tail.nav.target==rearBug)
+run(45)
+assert(head.entity.position.x>previous and #team.formation.slots==9)
+for id=1,9 do assert(storage.robots[id].nav.target~=rearBug) end
+headBug.position.x=head.entity.position.x+1
+encounter.hit(team,tail,rearBug,tick,hostile)
+encounter.hit(team,head,headBug,tick,hostile)
+assert(head.engaged and head.nav.attack and head.nav.target==headBug)
+assert(tail.nav.attack and tail.nav.target==rearBug and tail.cell~=head.cell)
+assert(team.cells[head.cell].focus==headBug and team.cells[tail.cell].focus==rearBug)
+headBug.valid=false
+bugs={rearBug}
+assert(not encounter.update(team,tick+30,hostile))
+formation.march(team,tick+30)
+assert(not head.engaged and tail.engaged and #team.formation.slots==9)
+assert(tail.nav.target==rearBug and head.nav.target==target)
+print("通过：9+1 分线作战，后卫遇袭不回拉主力，同帧双向反击，一侧肃清立即续行")
+
+-- 让每种底盘分别落后 60 格，验证追赶、独立攻巢及回归。模拟器按真实速度积分。
+for _,id in ipairs({4,7,10}) do
+  reset()
+  target.position.x=1000
+  run(600)
+  local straggler=storage.robots[id]
+  local guide=storage.robots[team.formation.guide]
+  local pace=guide.nav.pace
+  local initial=straggler.entity.position
+  straggler.entity.position={x=initial.x-60,y=initial.y}
+  run(615)
+  assert(straggler.solo and straggler.boost==.35 and straggler.nav.target==target)
+  assert(not straggler.nav.station and guide.nav.pace==pace)
+  local count=615
+  while count<6000 and straggler.solo do run(15) count=count+15 end
+  assert(count<6000 and not straggler.solo and straggler.nav.station)
+  print(("通过：%s 落后 60 格，主力未减速，独立突击后 %.2f 秒重回编队"):format(straggler.type,count/60))
+end
+reset()
+run(480)
+local isolated=storage.robots[10]
+local vanguard=storage.robots[team.formation.guide]
+local spot=vanguard.entity.position
+isolated.entity.position={x=spot.x-30,y=spot.y}
+local flanker=threat(30,spot.x-29,spot.y)
+bugs={flanker}
+encounter.hit(team,isolated,flanker,tick,hostile)
+formation.march(team,tick)
+assert(isolated.engaged and storage.robots[8].engaged and storage.robots[8].nav.attack)
+assert(not vanguard.engaged and vanguard.nav.target==target)
+for i=1,4 do assert(not storage.robots[i].engaged) end
+print("通过：远程队友只在射界内协射，主队近战继续前进")
+
+reset()
+run(480)
+local lone=storage.robots[10]
+local frontPos=storage.robots[team.formation.guide].entity.position
+lone.entity.position={x=frontPos.x-75,y=frontPos.y}
+lone.entity.blocked=true
+surface.request_path=function() return 987 end
+bugs={threat(31,frontPos.x+1,frontPos.y)}
+for i=1,43 do
+  if lone.nav and lone.nav.request then mobility.finished{id=lone.nav.request,tick=tick} end
+  assert(not encounter.update(team,tick,hostile))
+  run(15)
+end
+assert(#team.formation.slots==1 and team.formation.guide==10)
+assert(lone.solo and lone.boost==.35 and lone.nav.target==target and lone.watch.rounds>=2)
+print("通过：主力九台持续接敌，唯一行军的后卫保持加速、独立突击和脱困计时")

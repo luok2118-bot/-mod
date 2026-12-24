@@ -177,16 +177,9 @@ local function distant(n, count)
     local done = true
     for _, squad in pairs(storage.squads) do if not squad.target then done = false break end end
   until done
-  if storage.commitments then
-    local assigned, occupied = 0, 0
-    for _, count in pairs(storage.commitments[1]) do
-      assert(count <= 3)
-      assigned, occupied = assigned + count, occupied + 1
-    end
-    assert(assigned == n / 10 and occupied == math.ceil(n / 30))
-  else
-    for _, squad in pairs(storage.squads) do assert(squad.target == nests[1]) end
-  end
+  -- 旧档中无前线的队伍采用全面进攻。所有队伍应同时投入同一最近虫巢。
+  for _, squad in pairs(storage.squads) do assert(squad.target == nests[1] and not squad.claim) end
+  if storage.commitments then assert(not next(storage.commitments)) end
   print(("小队 %d，虫巢 %d，全图查询 %d 次，候选有效性读取峰值 %d，最后一队在第 %d tick 获令，模拟峰值 %.3f ms")
     :format(n / 10, count, scans, peak, duration, max_time * 1000))
   if updated then assert(scans == 1 and peak < 500) end
@@ -232,10 +225,9 @@ for i = 1, 3000 do
 end
 local function nearest(squad)
   local best, d
-  local p = squad.leader.position
+  local p = squad.zone.center
   for _, target in ipairs(nests) do
-    if target.valid and target.force == enemy and not squad.blacklist[target.unit_number]
-      and (not storage.commitments or squad.target == target or ((storage.commitments[1] or {})[target.unit_number] or 0) < 3) then
+    if target.valid and target.force == enemy then
       local r = (target.position.x - p.x)^2 + (target.position.y - p.y)^2
       if not d or r < d then best, d = target, r end
     end
@@ -246,6 +238,9 @@ for i, squad in pairs(storage.squads) do
   for id in pairs(squad.members) do
     storage.robots[id].entity.position = {x = (i * 67) % 7001 - 3500, y = (i * 131) % 6007 - 3000}
   end
+  squad.zone = require("sectors").new(squad.leader,5)
+  squad.zone.center={x=(i*53)%7001-3500,y=(i*163)%6007-3000}
+  squad.blacklist=squad.zone.blacklist
   squad.retry_at = 0
   squad.blacklist[nearest(squad).unit_number] = game.tick + 1800
 end
@@ -256,26 +251,27 @@ for i = 1, 300 do nests[i].valid = false end
 for _ = 1, 240 do tick() end
 for _, squad in pairs(storage.squads) do
   local _, d = nearest(squad)
-  local p, t = squad.leader.position, assert(squad.target)
-  assert(t.valid and t.force == enemy and not squad.blacklist[t.unit_number])
+  local p, t = squad.zone.center, assert(squad.target)
+  assert(t.valid and t.force == enemy and not squad.claim)
   assert(d == (t.position.x - p.x)^2 + (t.position.y - p.y)^2)
 end
 assert(scans == 1)
-print("通过：四象限 3000 个候选下 100 队逐队对照穷举，失效目标、友军、停火与排除表均正确")
+print("通过：四象限 3000 个候选下 100 队逐队对照穷举，按前线而非领队选巢，跳过失效目标、友军与停火方，忽略旧排除表")
 
 -- 无目标地表的休眠基准。旧档无法关联前线的小队共享全面进攻战区。
 if storage.commitments then
   reset(3000)
   game.connected_players = {}
-  local local_queries, original = 0, surface.find_entities_filtered
+  local local_queries, sweeps, original = 0, 0, surface.find_entities_filtered
   surface.find_entities_filtered = function(spec)
+    if type(spec.type)=="table" and not spec.radius then sweeps=sweeps+1 return {} end
     if spec.radius then local_queries = local_queries + 1 end
     return original(spec)
   end
   for _, squad in pairs(storage.squads) do squad.retry_at = 0 end
   for _ = 1, 3600 do tick() end
   for _, squad in pairs(storage.squads) do assert(squad.sleeping and not squad.target) end
-  assert(charts == 0 and scans <= 6 and local_queries < 30 and orders == 0)
-  print(("3000 台无目标待命 60 秒，重发指令 %d 次、近距查询 %d 次、全图查询 %d 次、探图 %d 次")
-    :format(orders, local_queries, scans, charts))
+  assert(charts == 0 and scans <= 6 and sweeps<=12 and local_queries < 30 and orders == 0)
+  print(("3000 台无目标待命 60 秒，重发指令 %d 次、近距查询 %d 次、全图查巢 %d 次、扫尾查询 %d 次、探图 %d 次")
+    :format(orders, local_queries, scans, sweeps, charts))
 end

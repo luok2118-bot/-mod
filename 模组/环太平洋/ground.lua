@@ -3,7 +3,7 @@ local navigation = require("navigation")
 local ground = {}
 local floor, abs, max = math.floor, math.abs, math.max
 
-local function regions(unit, center, radius)
+local function regions(unit, center, radius, enclosed)
   local n = radius*2
   local stride = 2*n+3
   local origin = {x=floor(center.x*2+.5)/2, y=floor(center.y*2+.5)/2}
@@ -13,7 +13,7 @@ local function regions(unit, center, radius)
     solid[i*stride+n+1],solid[i*stride-n-1]=true,true
     solid[i+(n+1)*stride],solid[i-(n+1)*stride]=true,true
   end
-  local component,queue,main = {},{}
+  local component,queue,main,yard = {},{}
   local steps = {-1,1,-stride,stride}
   for y=-n,n do
     for x=-n,n do
@@ -39,6 +39,7 @@ local function regions(unit, center, radius)
             end
           end
         end
+        if enclosed and block.doors>0 and (not yard or block.doors>yard.doors) then yard=block end
         if block.exit and block.doors>0 and (not main or block.doors>main.doors
           or (block.doors==main.doors and block.count>main.count)) then main=block end
       end
@@ -47,13 +48,13 @@ local function regions(unit, center, radius)
   local function region(p)
     return component[floor((p.x-origin.x)*2+.5)+stride*floor((p.y-origin.y)*2+.5)]
   end
-  return region,main
+  return region,main or yard
 end
 
 -- 出仓区既要靠着前线外沿，又要通到 24 格布阵区以外，不能把建筑背后的孤岛当坡道。
-function ground.outlet(front, name)
+function ground.outlet(front, name, enclosed)
   local unit={surface=front.surface,force=front.force,prototype=prototypes.entity[name]}
-  local region,main=regions(unit,front.position,30)
+  local region,main=regions(unit,front.position,30,enclosed)
   return function(p) return main~=nil and region(p)==main end
 end
 
@@ -63,42 +64,96 @@ local function available(unit,p)
       build_check_type=defines.build_check_type.script}
 end
 
--- 降落场必须能步行走出本地窗口。若本来就能走到外沿，只在同一片陆地上脱困。
+-- 机甲沿目标方向扫过一个与足底等宽的走廊。线段与膨胀后的碰撞框求交，
+-- 排除擦肩而过的树、行人、车辆、可开启的门以及同排队友。
+local function interval(x,v,lo,hi)
+  if math.abs(v)<1e-8 then
+    if x<=lo or x>=hi then return math.huge,-math.huge end
+    return -math.huge,math.huge
+  end
+  local a,b=(lo-x)/v,(hi-x)/v
+  return math.min(a,b),math.max(a,b)
+end
+
+local moving={unit=true,["spider-unit"]=true,character=true,car=true,["spider-vehicle"]=true,
+  locomotive=true,["cargo-wagon"]=true,["fluid-wagon"]=true,["artillery-wagon"]=true}
+local function natural(e)
+  return e.force.name=="neutral" and e.destructible and e.health and e.health>0 and
+    (e.type=="tree" or (e.type=="simple-entity" and e.prototype.count_as_rock_for_filtered_deconstruction))
+end
+
+function ground.barrier(unit,goal)
+  local p,s=unit.position,unit.surface
+  local dx,dy=goal.x-p.x,goal.y-p.y
+  local d=math.sqrt(dx*dx+dy*dy)
+  if d<.1 or not s.find_tiles_filtered then return end
+  local x,y=dx/d,dy/d
+  local box=unit.prototype.collision_box
+  local w,h=box.right_bottom.x,box.right_bottom.y
+  local look=math.min(d,4.5)
+  local area={{p.x+math.min(0,x*look)-w,p.y+math.min(0,y*look)-h},
+    {p.x+math.max(0,x*look)+w,p.y+math.max(0,y*look)+h}}
+  local mask=unit.prototype.collision_mask.layers
+  local first
+  local function check(l,t,r,b,entity)
+    local ax,bx=interval(p.x,x,l-w,r+w)
+    local ay,by=interval(p.y,y,t-h,b+h)
+    local a,z=math.max(ax,ay,0),math.min(bx,by,d)
+    if a>=z or a>look or (first and a>first.entry) then return end
+    local clear=entity and natural(entity)
+    if first and a==first.entry and not clear then return end
+    first={entry=a,exit=z,dx=x,dy=y,range=d,kind=entity and entity.type or "tile",
+      clear=clear and entity or nil}
+  end
+  for _,tile in pairs(s.find_tiles_filtered{area=area,collision_mask=mask}) do
+    local q=tile.position
+    check(q.x,q.y,q.x+1,q.y+1)
+  end
+  for _,e in pairs(s.find_entities_filtered{area=area,collision_mask=mask}) do
+    if e.valid and e~=unit and not moving[e.type] and not (e.type=="gate" and e.force==unit.force)
+      and e.type~="unit-spawner" and e.type~="turret" then
+      local b=e.bounding_box
+      check(b.left_top.x,b.left_top.y,b.right_bottom.x,b.right_bottom.y,e)
+    end
+  end
+  return first
+end
+
+-- 在目标一侧就地验证连通分量，四周均能落脚且走得出去。允许跨到另一片陆地。
 local margins = {{-1,0},{1,0},{0,-1},{0,1}}
-local function field(unit)
-  local region=regions(unit,unit.position,20)
-  local home=region(unit.position)
-  return function(p)
-    local r=region(p)
-    if not (r and r.exit) or (home and home.exit and r~=home) then return false end
-    for _,v in ipairs(margins) do
-      if region{x=p.x+v[1],y=p.y+v[2]}~=r then return false end
-    end
-    return true
-  end
-end
-
 function ground.recheck(unit,p)
-  return available(unit,p) and field(unit)(p)
+  if not available(unit,p) then return false end
+  local region=regions(unit,p,8)
+  local r=region(p)
+  if not (r and r.exit) then return false end
+  for _,v in ipairs(margins) do
+    if region{x=p.x+v[1],y=p.y+v[2]}~=r then return false end
+  end
+  return true
 end
 
-function ground.landing(unit,goal,reserved,last)
-  local pass=field(unit)
-  local p,best,score=unit.position,nil,math.huge
-  for dy=-12,12 do
-    for dx=-12,12 do
-      local d2=dx*dx+dy*dy
-      if d2>=16 and d2<=144 then
-        local q={x=p.x+dx,y=p.y+dy}
-        local value=math.sqrt((q.x-goal.x)^2+(q.y-goal.y)^2)+.06*d2
-        if value<score and pass(q) and (not last or (q.x-last.x)^2+(q.y-last.y)^2>16)
-          and not reserved(q) and available(unit,q) then
-          best,score=q,value
-        end
-      end
-    end
+-- 每轮沿同一条射线向前探测一段，游标可存档，不限制总距离。只越障到第一个
+-- 有纵深的落脚点，不穿越未生成区、不越过目标、不因临时占位跳过整片安全陆地。
+function ground.landing(unit,goal,reserved,last,state,block)
+  block=block or ground.barrier(unit,goal)
+  if not block or block.clear then return end
+  local p,s=unit.position,unit.surface
+  if not state or (state.from.x-p.x)^2+(state.from.y-p.y)^2>.01
+    or (state.goal.x-goal.x)^2+(state.goal.y-goal.y)^2>.01 then
+    state={from=p,goal=goal,cursor=math.max(3,math.ceil(block.exit+1))}
   end
-  return best
+  for _=1,48 do
+    local d=state.cursor
+    if d>=block.range or (state.open and d>state.open+5) then return end
+    local q={x=p.x+d*block.dx,y=p.y+d*block.dy}
+    if s.is_chunk_generated and not s.is_chunk_generated({x=floor(q.x/32),y=floor(q.y/32)}) then return end
+    if ground.recheck(unit,q) then
+      state.open=state.open or d
+      if not reserved(q) and (not last or (q.x-last.x)^2+(q.y-last.y)^2>4) then return q end
+    end
+    state.cursor=d+1
+  end
+  return nil,state
 end
 
 return ground

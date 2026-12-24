@@ -33,7 +33,7 @@ local function snapshot(job, tick)
       local ai = e.commandable
       local cmd = ai and ai.command
       local w=r.watch or {}
-      local state = r.flight and "flight" or slots[id] and slots[id].waiting and "wait" or nav.attack and "fire"
+      local state = r.clearing and "clear" or r.flight and "flight" or slots[id] and slots[id].waiting and "wait" or nav.attack and "fire"
         or nav.station and "follow" or nav.request and "request" or nav.retry and "retry"
         or nav.waypoints and (nav.local_route and "astar" or "native") or nav.goal and "direct" or "hold"
       lines[#lines+1] = table.concat({"unit",ref(e),r.type,state,"cmd",cmd and cmd.type or "-",
@@ -41,7 +41,9 @@ local function snapshot(job, tick)
         "waypoint",nav.cursor or 0,nav.waypoints and #nav.waypoints or 0,
         "request",nav.request or "-", "attempt",nav.attempt or 0,"failed",nav.failed and 1 or 0,
         "still",tick-(w.moved or tick),"localAge",tick-(w.since or tick),"escape",w.rounds or 0,
-        "flight",r.flight_result or "-","landing",xy(r.flight and r.flight.to)}, " ")
+        "cell",r.cell or "-","solo",r.solo and 1 or 0,"boost",r.boost or 0,
+        "obstacle",r.obstacle or "-","crossed",r.crossing and r.crossing.cursor or 0,
+        "airTicks",r.flight and r.flight.duration or 0,"flight",r.flight_result or "-","landing",xy(r.flight and r.flight.to)}, " ")
     end
   end
   write(job,tick,table.concat(lines,"\n"),true)

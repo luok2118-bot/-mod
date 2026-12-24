@@ -94,6 +94,9 @@ function mobility.step(tick)
       robot.braced = tick < (robot.release_at or 0)
       local cap = robot.braced and (robot.type == "deepseek" and 0.14 or 0.22) or 1
       robot.throttle = math.min(cap, (robot.throttle or 0.30) + 0.045)
+      if not (nav.attack or robot.engaged or robot.braced) and tick >= (robot.combat_until or 0) then
+        speed=speed*(1+(robot.boost or 0))
+      end
       unit.speed = math.max(0.006, speed * math.min(robot.throttle, nav.pace))
     else
       storage.moving[key] = nil

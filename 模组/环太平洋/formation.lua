@@ -1,6 +1,7 @@
 -- 队形跟随领行机甲实走的轨迹。只给前导下达远途指令，队员各自跟踪前方的队列位置。
 local mobility = require("mobility")
 local rescue = require("rescue")
+local sectors = require("sectors")
 local formation = {}
 local spacing, gap = 2.65, 3.4
 
@@ -9,7 +10,7 @@ local function length(x, y)
 end
 
 local function recovering(robot)
-  return robot.flight or (robot.watch and robot.watch.detached)
+  return robot.flight or robot.crossing or (robot.watch and robot.watch.detached)
 end
 
 local function offset(p, fx, fy, front, side)
@@ -26,12 +27,13 @@ local function assemble(squad, tick, replacement)
   local n, slow = 0, math.huge
   for key in pairs(squad.members) do
     local robot = storage.robots[key]
-    if robot and robot.entity.valid then
+    if robot and robot.entity.valid and not robot.engaged then
       local p, bucket = robot.entity.position, rows[robot.type]
       bucket[#bucket+1] = {key = key, lateral = fx*p.y - fy*p.x, along = fx*p.x + fy*p.y}
       n, slow = n + 1, math.min(slow, robot.cruise)
     end
   end
+  if n == 0 then squad.formation=nil return end
   local columns = math.max(3, math.ceil(math.sqrt(n)))
   local slots, depth, center_offset = {}, 0, 0
   for _, kind in ipairs({"gpt", "claude", "deepseek"}) do
@@ -179,31 +181,52 @@ function formation.march(squad, tick)
   if f then
     for _, slot in ipairs(f.slots) do
       local robot = storage.robots[slot.key]
-      if not (squad.members[slot.key] and robot and robot.entity.valid) then f = nil break end
+      if not (squad.members[slot.key] and robot and robot.entity.valid and not robot.engaged) then f = nil break end
     end
   end
   if not f or f.target ~= target then f = assemble(squad,tick) end
+  if not f then return true,0,0 end
   -- 统计真实战线推进。更换领队、重复途经同一路点和在墙边来回摇晃都不能刷新战略计时。
-  local total, closest, best, score = 0, math.huge, nil, math.huge
+  local distances, closest, best, score = {}, math.huge, nil, math.huge
   for _,slot in ipairs(f.slots) do
     local robot = storage.robots[slot.key]
     local p = robot.entity.position
     local d = length(p.x-target.position.x,p.y-target.position.y)
-    total = total+d
+    distances[#distances+1] = d
     closest = math.min(closest,d)
     local rank = d + (robot.type=="gpt" and 0 or robot.type=="claude" and 6 or 10)
     if not recovering(robot) and rank < score then score,best = rank,slot.key end
   end
-  local remaining = total/#f.slots
+  -- 用靠前一半的分界位置判断推进，一台失速或侧向绕道不会改变多数成员的节奏。
+  table.sort(distances)
+  local remaining = distances[math.ceil(#distances/2)]
+  -- 主力全部接敌时，唯一仍在行军的队尾也是自己的前导。用全队位置判断
+  -- 它是否还在掉队，不能因临时只剩一个行军队位就清除独立突击和脱困计时。
+  local combat_front
+  if squad.battle or squad.supporting then
+    for id in pairs(squad.members) do
+      local r=storage.robots[id]
+      if r and r.engaged and r.entity.valid then
+        local p=r.entity.position
+        distances[#distances+1]=length(p.x-target.position.x,p.y-target.position.y)
+      end
+    end
+    table.sort(distances)
+    combat_front=distances[math.ceil(#distances/2)]
+  end
   if not f.best or remaining < f.best-.75 then f.best, f.advance = remaining, tick end
-  if f.reform_at and tick >= f.reform_at then
+  local pilot=storage.robots[f.guide]
+  local head=pilot.entity.position
+  local behind=length(head.x-target.position.x,head.y-target.position.y)-remaining
+  if (best and best~=f.guide and (behind>10 or recovering(pilot)))
+    or (f.reform_at and tick >= f.reform_at) then
     f = assemble(squad,tick,best)
   end
   local guide = storage.robots[f.guide]
   local pos = guide.entity.position
   local front = length(pos.x-target.position.x,pos.y-target.position.y)
   if front <= 32 then f.assault = true end
-  local near, late = false, 0
+  local near, late, airborne = false, 0, 0
   if not f.assault and #f.slots > 1 then
     if length(pos.x-f.anchor.x,pos.y-f.anchor.y) >= 1.5 then f.moved, f.anchor = tick, pos end
     -- 窄路死锁先分流，再由最先通过瓶颈者领行。允许暂时离开队位，战略目标不变。
@@ -229,11 +252,28 @@ function formation.march(squad, tick)
     local direct = f.assault or f.reform_at or d<=32 or (i>1 and detour)
     local goal,lag,forward,lateral
     if not direct and i>1 then goal,lag,forward,lateral=station(f,slot,i,p) end
+    -- 有实际队位时以队位误差为准，分流期间以中位距离为准。单独突击后不再等队形。
+    local deficit = lag or d-remaining
+    if combat_front then deficit=math.max(deficit,d-combat_front) end
+    if sectors.assault(squad.zone) and deficit>16 then
+      robot.isolated = robot.isolated or tick
+      if tick-robot.isolated >= 600 then robot.solo = true end
+    elseif deficit<6 and (#distances>1 or d<=32) then
+      robot.isolated,robot.solo=nil,nil
+    end
+    if robot.solo then goal,direct=nil,true end
+    robot.boost = math.min(.35,math.max(0,(deficit-5)*.02))
+    if robot.boost>0 and goal and lag>10 then
+      -- 预判领队在追赶期间的位置。队列收窄时仍沿实走轨迹跟随。
+      goal=offset(goal,f.fx,f.fy,math.min(6,lag*.2)*slot.width,0)
+    end
     local wait = goal and lateral<2.4 and (forward<.7 or (slot.waiting and forward<2))
     local detached = rescue.check(robot,squad,tick,wait)
     slot.waiting = nil
-    if robot.flight then
-      -- 飞行结束前不发新行军命令，临时队位不影响其余队员。
+    if robot.flight or robot.crossing then
+      airborne=airborne+1
+    elseif robot.clearing or robot.stranded then
+      -- 清障与阵亡结算期间保留当前动作。
     elseif direct or detached then
       mobility.pursue(robot,target,tick)
     elseif wait then
@@ -249,11 +289,14 @@ function formation.march(squad, tick)
       end
     end
   end
-  if not f.assault and not f.reform_at and not recovering(guide) then
+  if not f.assault and not f.reform_at and not recovering(guide) and not guide.clearing then
     local pace = #f.slots == 1 and 1 or f.speed/guide.cruise
-    if late > #f.slots*.25 then pace = pace*.5 end
+    -- 第一台掉队不降速，多台同时遇阻时连续减速，最多让出四分之一的速度。
+    pace=pace*(1-math.min(.25,math.max(0,late-1)*.5/#f.slots))
     mobility.pursue(guide,target,tick,pace)
   end
+  -- 原实体在着陆前不改变坐标，长航段不能误触防御和清剿模式的行军超时。
+  if airborne*2>=#f.slots then squad.progress_tick=tick end
   return near, remaining, closest
 end
 

@@ -13,6 +13,10 @@ function sectors.configure(zone, delta)
   zone.watch_at, zone.intruders, zone.renew = nil, nil, nil
 end
 
+function sectors.assault(zone)
+  return zone and zone.mode == 5
+end
+
 function sectors.inside(zone, pos)
   local r = sectors.radii[zone.mode]
   if r == 0 then return true end
@@ -42,6 +46,8 @@ end
 
 function sectors.claim(squad, target)
   sectors.release(squad)
+  -- 总攻只共享前线坐标和地形索引。其他小队不会占用或封锁本队任务。
+  if sectors.assault(squad.zone) then return end
   local owner, id = squad.leader.force.index, target.unit_number
   local counts = storage.commitments[owner] or {}
   storage.commitments[owner] = counts
@@ -51,6 +57,7 @@ end
 
 function sectors.eligible(zone, force, entity, tick, hostile)
   if not (entity.unit_number and hostile(force, entity.force)) then return false end
+  if sectors.assault(zone) then return true end
   if not sectors.inside(zone, entity.position) or not sectors.available(force, entity) then return false end
   return (zone.blacklist[entity.unit_number] or 0) <= tick
 end
@@ -60,7 +67,7 @@ function sectors.accept(zone, force, entity, tick, hostile)
 end
 
 function sectors.alarm(zone, source, tick)
-  if not zone or not (source and source.valid and source.unit_number) then return end
+  if not zone or sectors.assault(zone) or not (source and source.valid and source.unit_number) then return end
   local t = source.type
   if t ~= "unit" and t ~= "spider-unit" and t ~= "turret" and t ~= "unit-spawner" then return end
   if not sectors.inside(zone, source.position) then return end

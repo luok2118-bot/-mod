@@ -772,3 +772,44 @@ assert(storage.commitments[1][near.unit_number] == 3 and storage.commitments[1][
 events.change()
 assert(storage.reports[1].total.deployed == 750 and units == 750)
 print("通过：旧版等待容量的五个满编批次自动部署 750 台，仍按每巢最多三队分派")
+
+-- 总攻没有跨队占用，包括从清剿转入总攻和旧存档重建的队伍。
+for _,f in pairs(storage.frontlines) do
+  require("sectors").configure(f.zone,2)
+  assert(f.zone.mode==5)
+end
+run(10681,10725)
+for _,s in pairs(storage.squads) do assert(s.target==near and not s.claim) end
+assert(not next(storage.commitments[1]))
+events.change()
+run(10726,10755)
+for _,s in pairs(storage.squads) do assert(s.target==near and not s.claim) end
+assert(units==750 and storage.reports[1].total.deployed==750)
+print("通过：清剿转入总攻，五队全部进攻前线最近虫巢，升级不重复部署、不占用其他战区的配额")
+
+storage,units,free_slots={},0,10
+near.valid,far.valid,mobile=false,false,nil
+events.init()
+local attack=storage.frontlines[1]
+attack.zone.mode=5
+attack.core={valid=true,energy=1,products_finished=0,crafting_progress=0}
+attack.caps={gpt=1,claude=0,deepseek=0}
+inventory[1].valid_for_read,inventory[1].count=true,1
+run(10756,11100)
+assert(inventory[1].count==1 and not attack.batch and units==0 and attack.state=="standby")
+near.valid=true
+events.on_biter_base_built{entity=near}
+run(11101,11145)
+assert(inventory[1].count==0 and attack.batch and not attack.core.disabled_by_script)
+attack.core.products_finished=1
+run(11146,11190)
+local _,deployed=next(storage.squads)
+assert(units==1 and deployed.target==near and not deployed.claim and deployed.formation)
+local launched=storage.robots[deployed.formation.guide]
+assert(launched.nav.target==near)
+near.valid=false
+mobile=nest(920012,260,enemy)
+mobile.type="unit"
+run(11191,11250)
+assert(deployed.target==mobile and launched.nav.target==mobile)
+print("通过：无敌人时总攻不扣料，出现虫巢后开工，落地立即获令，最后一巢摧毁后追击残敌")
