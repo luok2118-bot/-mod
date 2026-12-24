@@ -258,13 +258,61 @@ function mobility.follow(robot, target, point, tick, pace, tactical)
   return true
 end
 
+-- 全队或子队共享一条已验证路线。每个成员独立推进自己的路点游标。
+function mobility.shared(robot, target, points, tick, pace)
+  if not (points and #points > 0) then return false end
+  local unit, nav = robot.entity, robot.nav
+  local pos = unit.position
+  if not nav or nav.target ~= target or nav.station or nav.kite or nav.shared ~= points then
+    cancel(robot)
+    nav = {target = target, radius = math.max(3, balance[robot.type].range - 1),
+      progress = tick, pace = pace or 1, shared = points}
+    robot.nav, robot.last_pos = nav, pos
+    storage.moving[unit.unit_number] = true
+    local best, cursor = math.huge, 1
+    for i = 1, #points do
+      local d = distance(pos, points[i])
+      if d < best then best, cursor = d, i end
+    end
+    nav.cursor, nav.waypoints = cursor, points
+  end
+  nav.pace = pace or 1
+  if nav.failed or nav.retry then return false end
+  local points_ = nav.waypoints
+  if not points_ then return false end
+  local i = nav.cursor or 1
+  while points_[i] and distance(pos, points_[i]) <= .65 do i = i + 1 end
+  nav.cursor = i
+  if not points_[i] then
+    nav.waypoints, nav.goal = nil, nil
+    return false
+  end
+  if points_[i] ~= nav.goal then
+    move(robot, nav, points_[i], .4, tick)
+  end
+  return true
+end
+
+-- 远程机甲在敌人贴近时短距后撤，保持射程带并避开队友占位。
+function mobility.kite(robot, target, point, tick, duration)
+  local unit = robot.entity
+  cancel(robot)
+  local nav = {target = target, radius = 1.2, pace = 1, progress = tick,
+    kite_until = tick + (duration or 24), kite = true}
+  robot.nav, robot.last_pos = nav, unit.position
+  storage.moving[unit.unit_number] = true
+  robot.release_at, robot.braced = nil, nil
+  move(robot, nav, point, 1.2, tick)
+end
+
 -- 同一目标只在进入火力范围、转过路口或受阻时才换指令。
 function mobility.pursue(robot, target, tick, pace)
   local unit, nav = robot.entity, robot.nav
   local range = balance[robot.type].range
   local pos, goal = unit.position, target.position
   local d = distance(pos, goal)
-  if not nav or nav.station or nav.target ~= target then
+  if nav and nav.kite and tick < (nav.kite_until or 0) then return end
+  if not nav or nav.station or nav.target ~= target or nav.kite or nav.shared then
     cancel(robot)
     nav = {target = target, radius = math.max(3, range - 1), progress = tick}
     robot.nav, robot.last_pos = nav, pos

@@ -593,6 +593,7 @@ local function rebuild()
     robot.next_vision, robot.last_vision_tick, robot.last_vision_pos, robot.enlisted = nil, nil, nil, nil
     robot.bypass_until, robot.check_at, robot.watch = nil, nil, nil
     robot.jump_after, robot.previous_jump, robot.flight_result = nil, nil, nil
+    robot.kite_retry = nil
     mobility.stop(robot, true)
   end
   for key, squad in pairs(storage.squads) do
@@ -604,6 +605,7 @@ local function rebuild()
     end
     squad.formation, squad.group, squad.leader = nil, nil, nil
     encounter.reset(squad)
+    squad.crossing = nil
     squad.searching, squad.sleeping, squad.next_audit, squad.intercept_at = nil, nil, nil, nil
     squad.claim, squad.owner, squad.retry_at = nil, nil, game.tick
     squad.blacklist, squad.revision = zone.blacklist, zone.revision

@@ -103,6 +103,19 @@ function flight.reset()
   storage.flights={}
 end
 
+local function plan_taken(plan, q)
+  for _, u in pairs(plan.used or {}) do
+    if (q.x-u.x)^2+(q.y-u.y)^2 < 6.25 then return true end
+  end
+  return false
+end
+
+local function plan_valid(plan, squad, e, goal, tick)
+  return plan and plan.surface == e.surface.index and plan.target == squad.target
+    and tick - plan.tick <= 900
+    and (plan.goal.x-goal.x)^2 + (plan.goal.y-goal.y)^2 <= .04
+end
+
 function flight.try(robot,squad,tick,goal,block)
   local e=robot.entity
   local p=e.position
@@ -119,7 +132,33 @@ function flight.try(robot,squad,tick,goal,block)
     end
     return false
   end
-  local q,probe=ground.landing(e,goal,reserved,robot.previous_jump,robot.crossing,block)
+  -- 同一小队共用越障方案：首个受阻成员确定共同落点区域，其余成员分配到相邻落位。
+  local plan=squad.crossing
+  if not plan_valid(plan,squad,e,goal,tick) then
+    plan,squad.crossing=nil,nil
+  end
+  local q,probe
+  if plan then
+    local id=e.unit_number
+    q=plan.used[id]
+    if not q then
+      local function taken(candidate)
+        return reserved(candidate) or plan_taken(plan,candidate)
+      end
+      q=ground.slot(e,plan.q,goal,taken)
+      if not q then
+        q,probe=ground.landing(e,goal,taken,robot.previous_jump,robot.crossing,block)
+      end
+      if q then plan.used[id]=q end
+    end
+  else
+    q,probe=ground.landing(e,goal,reserved,robot.previous_jump,robot.crossing,block)
+    if q then
+      plan={surface=e.surface.index,target=squad.target,goal={x=goal.x,y=goal.y},
+        q=q,from={x=p.x,y=p.y},tick=tick,used={[e.unit_number]=q}}
+      squad.crossing=plan
+    end
+  end
   robot.crossing=probe
   if not q then
     robot.flight_result=probe and "survey" or "no-landing"
@@ -160,6 +199,9 @@ function flight.step(tick)
         robot.jump_after,robot.previous_jump,robot.flight_result=tick+COOLDOWN,f.from,"land"
         robot.phase,robot.last_pos,robot.bypass_until=0,nil,tick+180
         robot.stranded,robot.obstacle_at=nil,nil
+        if squad.crossing and squad.crossing.used and squad.crossing.used[id] then
+          squad.crossing.used[id]=nil
+        end
         if squad.formation and squad.formation.guide==id then squad.formation=nil end
         squad.next_audit=0
         cloud(e,"impact",e.position,48)

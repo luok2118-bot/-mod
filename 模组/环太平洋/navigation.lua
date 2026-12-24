@@ -35,7 +35,7 @@ local function pop(heap)
   return result
 end
 
-function navigation.terrain(unit, origin, size, stride, avoid)
+function navigation.terrain(unit, origin, size, stride, avoid, want_clear)
   local blocked, cost = {}, {}
   local box = unit.prototype.collision_box
   local hw, hh = box.right_bottom.x, box.right_bottom.y
@@ -86,7 +86,48 @@ function navigation.terrain(unit, origin, size, stride, avoid)
   end
   -- 对已走失败的出口加临时代价，仍允许唯一的可行通路。
   for _, p in ipairs(avoid or {}) do stamp(p.x-.9,p.y-.9,p.x+.9,p.y+.9,9) end
-  return blocked, cost
+  if not want_clear then return blocked, cost end
+  -- 以所有障碍为源做有限步广度优先，得到每个可通行半格到最近障碍的距离。
+  -- 路径规划据此偏好能容纳队形的宽通道，窄路只在必要时通过。
+  local clear, queue, head = {}, {}, 0
+  for y = -size, size do
+    local row = y*stride
+    for x = -size, size do
+      local id = x+row
+      if blocked[id] then
+        clear[id] = 0
+        queue[#queue+1] = id
+      end
+    end
+  end
+  while head < #queue do
+    head = head+1
+    local id = queue[head]
+    local d = clear[id]
+    if d < 6 then
+      local k = id + size
+      local y = floor(k/stride)
+      local x = k - y*stride - size
+      local nd = d+1
+      if x < size then
+        local nid = id+1
+        if not clear[nid] and not blocked[nid] then clear[nid], queue[#queue+1] = nd, nid end
+      end
+      if x > -size then
+        local nid = id-1
+        if not clear[nid] and not blocked[nid] then clear[nid], queue[#queue+1] = nd, nid end
+      end
+      if y < size then
+        local nid = id+stride
+        if not clear[nid] and not blocked[nid] then clear[nid], queue[#queue+1] = nd, nid end
+      end
+      if y > -size then
+        local nid = id-stride
+        if not clear[nid] and not blocked[nid] then clear[nid], queue[#queue+1] = nd, nid end
+      end
+    end
+  end
+  return blocked, cost, clear
 end
 
 local offsets = {{1,0},{0,1},{-1,0},{0,-1},{1,1},{-1,1},{-1,-1},{1,-1}}
@@ -95,7 +136,7 @@ function navigation.plan(unit, goal, radius, attempt, avoid)
   local origin = {x=floor(p.x*2+.5)/2,y=floor(p.y*2+.5)/2}
   local size = min(72, 32 + (attempt-1)*16)
   local stride = 2*size+5
-  local blocked, cost = navigation.terrain(unit, origin, size, stride, avoid)
+  local blocked, cost, clear = navigation.terrain(unit, origin, size, stride, avoid, true)
   local gx, gy = (goal.x-origin.x)*2, (goal.y-origin.y)*2
   local heap, best, closed = {}, {}, {}
   local start = {x=0, y=0, id=0, g=0, h=octile(gx,gy), f=octile(gx,gy)}
@@ -123,8 +164,10 @@ function navigation.plan(unit, goal, radius, attempt, avoid)
             local wall = blocked[id+1] or blocked[id-1] or blocked[id+stride] or blocked[id-stride]
               or blocked[id+stride+1] or blocked[id+stride-1] or blocked[id-stride+1] or blocked[id-stride-1]
             local bend = n.dx and (dx~=n.dx or dy~=n.dy)
+            local clearance = clear and (clear[id] or 6) or 6
+            local narrow = clearance <= 1 and 4 or clearance == 2 and 2 or clearance == 3 and .8 or 0
             local g = n.g + (k<=4 and 1 or 1+diagonal) + (cost[id] or 0)
-              + (wall and 3.5 or 0) + (bend and .25 or 0)
+              + (wall and 3.5 or 0) + (bend and .25 or 0) + narrow
             if not best[id] or g < best[id] then
               best[id] = g
               local h = octile(gx-x-dx,gy-y-dy)

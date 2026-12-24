@@ -156,4 +156,34 @@ function ground.landing(unit,goal,reserved,last,state,block)
   return nil,state
 end
 
+-- 小队共享越障时围绕首个可行落点分配落位。优先靠近目标方向，同时避开已占用和不可落脚的位置。
+local slot_offsets
+local function build_slot_offsets()
+  local list = {}
+  for ring = 0, 2 do
+    for ix = -ring, ring do
+      for iy = -ring, ring do
+        if max(abs(ix), abs(iy)) == ring then
+          list[#list+1] = {ix*2.5, iy*2.5, ring}
+        end
+      end
+    end
+  end
+  return list
+end
+
+function ground.slot(unit, base, goal, taken)
+  slot_offsets = slot_offsets or build_slot_offsets()
+  local list = {}
+  for _, o in ipairs(slot_offsets) do
+    local p = {x = base.x + o[1], y = base.y + o[2]}
+    local dx, dy = p.x - goal.x, p.y - goal.y
+    list[#list+1] = {p = p, score = dx*dx + dy*dy + o[3]*12}
+  end
+  table.sort(list, function(a, b) return a.score < b.score end)
+  for _, c in ipairs(list) do
+    if not (taken and taken(c.p)) and ground.recheck(unit, c.p) then return c.p end
+  end
+end
+
 return ground
