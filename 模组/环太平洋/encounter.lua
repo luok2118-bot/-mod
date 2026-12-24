@@ -2,6 +2,7 @@
 local sectors = require("sectors")
 local mobility = require("mobility")
 local balance = require("prototypes.balance")
+local assignment = require("assignment")
 local encounter = {}
 local SIGHT, LEASH, CLEAR = 32, 48, 180
 local function dist(a, b)
@@ -86,7 +87,12 @@ local function describe(squad, e, tick)
   if hit or e.health < progress.hp or closest < progress.best - 0.5 then
     progress.tick, progress.best = tick, closest
   end
-  progress.hp = e.health
+  -- 用相邻观察计算敌人接近火力线的速度，紧急受击事件不重复积分。
+  if progress.seen and tick > progress.seen and rear < math.huge and progress.rear < math.huge then
+    local speed = (progress.rear-rear)/(tick-progress.seen)
+    progress.closing = .55*(progress.closing or 0)+.45*math.max(-.25,math.min(.25,speed))
+  end
+  progress.hp,progress.seen,progress.rear = e.health,tick,rear
   if tick - progress.tick >= 900 then
     squad.ignored = squad.ignored or {}
     squad.ignored[e.unit_number] = tick + 600
@@ -128,6 +134,9 @@ local function coordinate(squad, threats, tick)
   for _, t in ipairs(threats) do
     local priority = (t.hit and t.hit.rear and 75 or 0) + (t.rear <= 6 and 35 or 0)
       + (t.ranged and 18 or 0) + (t.heavy and 12 or 0) - t.closest
+    if t.rear < 20 and (t.progress.closing or 0) > .03 then
+      priority = priority + math.max(0, 24-t.rear/(t.progress.closing*6))
+    end
     if t.e == battle.focus and tick < battle.focus_until then priority = priority+20 end
     if priority > best then focus,best = t,priority end
   end
@@ -135,6 +144,7 @@ local function coordinate(squad, threats, tick)
     if battle.focus ~= focus.e then battle.focus_until = tick+60 end
     battle.focus,focus.primary = focus.e,true
   end
+  return infantry
 end
 
 local function score(robot, t, d)
@@ -164,7 +174,38 @@ local function score(robot, t, d)
   return weight
 end
 
-local function fight(robot, squad, threats, tick)
+-- 先分配不同方向的威胁，拦截者多于敌人时才增加协同包夹的席位。
+-- 贴身缠斗、后排护卫、追击边界和目标切换成本均优先于节省路程。
+local function interceptors(battle, infantry, threats)
+  if #threats < 2 or #infantry < 2 then return {} end
+  local units, cost, plan = {}, {}, {}
+  for _, r in ipairs(infantry) do
+    if r.entity.unit_number ~= battle.guard then units[#units+1] = r end
+  end
+  local count = #threats
+  local cols = math.ceil(#units/count)*count
+  for i,r in ipairs(units) do
+    local p, row = r.entity.position, {}
+    local inside = dist(battle.origin,p) <= LEASH
+    for j=1,cols do
+      local t = threats[(j-1)%count+1]
+      local d = dist(p,t.pos)
+      local cost_here = 100000
+      if d<=LEASH and (inside or d<=balance.gpt.range) then
+        local urgent = t.rear<20 and math.max(0,t.progress.closing or 0)*65 or 0
+        cost_here = d - score(r,t,d) - urgent + math.floor((j-1)/count)*60
+      end
+      row[j]=cost_here
+    end
+    cost[i]=row
+  end
+  for i,j in pairs(assignment.solve(cost)) do
+    if cost[i][j]<100000 then plan[units[i].entity.unit_number]=threats[(j-1)%count+1] end
+  end
+  return plan
+end
+
+local function fight(robot, squad, threats, tick, assigned)
   local pos, model = robot.entity.position, robot.type
   local best, points, chosen = nil, -math.huge
   local range = balance[model].range
@@ -184,6 +225,10 @@ local function fight(robot, squad, threats, tick)
       if t.hit and t.hit.rear and squad.battle.guard == robot.entity.unit_number then
         value = value + 130
       end
+      if t == assigned then value = value + 250 end
+      if model == "claude" and t.guns then
+        value = value - math.min(45, 25*t.guns/math.max(1,math.ceil(t.e.health/24)))
+      end
       if model ~= "gpt" and d > range then value = value - 150 end
       if value > points then best, points, chosen = t.e, value, t end
     end
@@ -200,10 +245,16 @@ local function fight(robot, squad, threats, tick)
     chosen.covered = (chosen.covered or 0) + 1
   end
   if best then
+    if chosen and model == "claude" and dist(pos, chosen.pos) <= range then
+      chosen.guns = (chosen.guns or 0) + 1
+    end
     if chosen and model == "deepseek" and dist(pos, chosen.pos) <= range then
       chosen.rockets = (chosen.rockets or 0) + 1
     end
     mobility.pursue(robot, best, tick)
+  elseif #threats > 0 and dist(pos,squad.battle.origin)>LEASH then
+    -- 落在战圈外的队员沿战友方向接近，进入射界后再切换为攻击命令。
+    if not mobility.follow(robot,squad.battle.focus,squad.battle.origin,tick,1) then mobility.stop(robot) end
   else
     mobility.stop(robot)
   end
@@ -256,10 +307,11 @@ function encounter.update(squad, tick, hostile, immediate)
     squad.last_dist, squad.progress_tick = nil, tick
     return false
   end
-  coordinate(squad, threats, tick)
+  local infantry = coordinate(squad, threats, tick)
+  local plan = interceptors(battle,infantry,threats)
   for key in pairs(squad.members) do
     local robot = storage.robots[key]
-    if robot and robot.entity.valid then fight(robot, squad, threats, tick) end
+    if robot and robot.entity.valid then fight(robot, squad, threats, tick, plan[key]) end
   end
   -- 交战、收尾期间，战略目标没有掉血不能作为行军受阻的证据。
   squad.progress_tick = tick

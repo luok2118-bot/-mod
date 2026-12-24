@@ -2,9 +2,10 @@
 local bay = require("bay")
 local balance = require("prototypes.balance")
 local upgrades = require("upgrades")
+local navigation = require("navigation")
 local mobility = {}
 local flags = {
-  prefer_straight_paths = true, cache = false,
+  prefer_straight_paths = false, cache = false,
   allow_destroy_friendly_entities = false, allow_paths_through_own_entities = false,
 }
 local function distance(a, b)
@@ -104,19 +105,52 @@ local function move(robot, nav, pos, radius, tick)
     radius = radius, pathfind_flags = flags})
 end
 
--- 原生路线失败或长期原地踏步时，用实际脚底碰撞框重新查路。排队期间停步，不随机游荡。
+local function route(nav, points, local_route)
+  nav.waypoints, nav.cursor, nav.goal = points, 1, nil
+  nav.local_route, nav.retry, nav.failed, nav.attack = local_route, nil, nil, nil
+  nav.partial = nil
+  nav.destination = nav.target.position
+end
+
+-- 保留最近几个失败点。半格 A* 只用于脱离堵区，全程寻路交回原生寻路器。
+local function escape(robot, nav, tick)
+  local e = robot.entity
+  nav.attempt = (nav.attempt or 0) + 1
+  if not e.surface.find_tiles_filtered then return false end
+  local points = navigation.plan(e, nav.target.position, nav.radius, nav.attempt, nav.avoid)
+  if not points then return false end
+  route(nav, points, true)
+  nav.progress = tick
+  return true
+end
+
 local function reroute(robot, nav, tick)
   local unit = robot.entity
+  local p = unit.position
+  if tick >= (nav.forget or 0) then
+    nav.avoid, nav.attempt, nav.forget = {}, 0, tick+1200
+  end
+  if nav.goal then
+    if #nav.avoid >= 4 then table.remove(nav.avoid, 1) end
+    local d = math.max(.01, distance(p,nav.goal))
+    -- 距离远时记录卡住的行进方向，不能给最终目标本身加上惩罚。
+    local f = math.min(1, 2/d)
+    nav.avoid[#nav.avoid+1] = {x=p.x+(nav.goal.x-p.x)*f, y=p.y+(nav.goal.y-p.y)*f}
+  end
+  local repeated = nav.anchor and distance(p,nav.anchor)<5
+  nav.anchor = p
   nav.waypoints, nav.failed, nav.attack, nav.retry = nil, nil, nil, nil
+  nav.goal, nav.progress = nil, tick
   command(robot, {type = defines.command.stop})
+  if repeated and not nav.busy and escape(robot,nav,tick) then return end
+  nav.busy = nil
   nav.request = unit.surface.request_path{
     bounding_box = unit.prototype.collision_box, collision_mask = unit.prototype.collision_mask,
-    start = unit.position, goal = nav.target.position, radius = nav.radius,
+    start = p, goal = nav.target.position, radius = nav.radius,
     force = unit.force, can_open_gates = true, entity_to_ignore = unit,
     path_resolution_modifier = 1, pathfind_flags = flags,
   }
   storage.paths[nav.request] = unit.unit_number
-  nav.progress = tick
 end
 
 function mobility.finished(event)
@@ -128,28 +162,33 @@ function mobility.finished(event)
   if not nav or nav.request ~= event.id then return end
   nav.request = nil
   if not robot.entity.valid or not nav.target.valid then return end
-  local path = event.path
-  if not path or #path == 0 then
-    nav.retry = event.tick + (event.try_again_later and 30 or 180)
+  if event.try_again_later then
+    nav.busy, nav.retry = true, event.tick + 30
     return
   end
-  local points = {}
+  local path = event.path or {}
+  local points, blocked = {}, false
   for i, point in ipairs(path) do
     if point.needs_destroy_to_reach then
-      nav.retry = event.tick + 180
-      return
+      blocked = true
+      break
     end
-    -- 保留转角，合并一直线上的节点。不要将厂房两侧的折线路径拉直。
     local a, b, c = path[i-1], point.position, path[i+1]
-    local keep = not a or not c
-    if a and c then
+    local keep = not a or not c or c.needs_destroy_to_reach
+    if a and c and not keep then
       local dx, dy = b.x - a.position.x, b.y - a.position.y
       local ex, ey = c.position.x - b.x, c.position.y - b.y
       keep = math.abs(dx*ey - dy*ex) > 0.001 or dx*ex + dy*ey <= 0
     end
     if keep then points[#points+1] = b end
   end
-  nav.waypoints, nav.cursor, nav.goal = points, 1, nil
+  -- 路线后半段若需要拆障，走到障碍之前再绕行，不放弃整条已验证的前缀。
+  if #points > 0 and (not blocked or distance(robot.entity.position, points[#points]) > 3) then
+    route(nav, points, false)
+    nav.partial = blocked
+  elseif not escape(robot, nav, event.tick) then
+    nav.retry = event.tick + 120
+  end
 end
 
 function mobility.failed(event)
@@ -183,7 +222,7 @@ function mobility.follow(robot, target, point, tick, pace)
   return true
 end
 
--- 同一目标只在进入火力范围、转过路口或受阻时才换指令。返回值表示已走到新的路点。
+-- 同一目标只在进入火力范围、转过路口或受阻时才换指令。
 function mobility.pursue(robot, target, tick, pace)
   local unit, nav = robot.entity, robot.nav
   local range = balance[robot.type].range
@@ -219,16 +258,19 @@ function mobility.pursue(robot, target, tick, pace)
     return
   end
   if nav.failed then reroute(robot, nav, tick) return end
+  if nav.waypoints and distance(nav.destination,goal)>6 then
+    nav.waypoints, nav.goal = nil, nil
+  end
   if nav.waypoints then
     local points, i = nav.waypoints, nav.cursor
-    while points[i] and distance(pos, points[i]) <= 0.85 do i = i + 1 end
+    while points[i] and distance(pos, points[i]) <= (nav.local_route and .36 or .65) do i = i + 1 end
     nav.cursor = i
     if not points[i] then
       nav.waypoints, nav.goal = nil, nil
+      if nav.partial and escape(robot,nav,tick) then return end
     elseif points[i] ~= nav.goal then
-      local reached = nav.goal ~= nil
-      move(robot, nav, points[i], 0.45, tick)
-      return reached
+      move(robot, nav, points[i], nav.local_route and .21 or .4, tick)
+      return
     end
   end
   if not nav.goal or nav.attack or (not nav.waypoints and distance(goal, nav.goal) > 5) then
@@ -237,7 +279,7 @@ function mobility.pursue(robot, target, tick, pace)
     local left = distance(pos, nav.goal)
     if left < nav.best - 0.4 then
       nav.best, nav.progress = left, tick
-      return nav.waypoints ~= nil
+      return
     end
     if tick - nav.progress >= 180 then reroute(robot, nav, tick) end
   end

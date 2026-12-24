@@ -12,7 +12,7 @@ local function offset(p, fx, fy, front, side)
 end
 
 -- 同排按原有横向位置分配，尽量不交叉。只在目标、队员或战斗状态变化时重编。
-local function assemble(squad, tick)
+local function assemble(squad, tick, replacement)
   local target, center = squad.target, squad.leader.position
   local dx, dy = target.position.x-center.x, target.position.y-center.y
   local d = math.max(0.01, length(dx, dy))
@@ -58,11 +58,19 @@ local function assemble(squad, tick)
       depth = depth + gap
     end
   end
+  if replacement then
+    for _, slot in ipairs(slots) do
+      if slot.key == replacement then
+        slot.key, slots[1].key = slots[1].key, slot.key
+        break
+      end
+    end
+  end
   local guide = storage.robots[slots[1].key]
   local p = guide.entity.position
   local f = {slots = slots, guide = slots[1].key, speed = slow*.9, target = target, width = 1,
     fx = fx, fy = fy, trail = {{x = p.x, y = p.y, fx = fx, fy = fy, s = 0, width = 1}},
-    probe = tick, extent = 0, step = 0}
+    probe = tick, extent = 0, step = 0, anchor = p, moved = tick, advance = tick}
   for _, slot in ipairs(slots) do f.extent = math.max(f.extent, math.abs(slot.side)) end
   squad.formation = f
   return f
@@ -118,17 +126,42 @@ local function sample(f, back)
   return p
 end
 
+-- 纵列按机甲在已走折线上的投影排序，防止后排要穿过前排才能抵达自己的队位。
+local function column(f)
+  local order = {}
+  for i = 2,#f.slots do
+    local slot = f.slots[i]
+    local p = storage.robots[slot.key].entity.position
+    local nearest, mark = math.huge, 0
+    for j = 2,#f.trail do
+      local a,b = f.trail[j-1],f.trail[j]
+      local dx,dy = b.x-a.x,b.y-a.y
+      local t = math.max(0, math.min(1, ((p.x-a.x)*dx+(p.y-a.y)*dy)/(dx*dx+dy*dy)))
+      local d = (p.x-a.x-dx*t)^2+(p.y-a.y-dy*t)^2
+      if d < nearest then nearest, mark = d, a.s+(b.s-a.s)*t end
+    end
+    order[#order+1] = {slot=slot, mark=mark, index=i}
+  end
+  table.sort(order,function(a,b)
+    if a.mark == b.mark then return a.index < b.index end
+    return a.mark > b.mark
+  end)
+  for i,row in ipairs(order) do row.slot.rank = i+1 end
+  f.column = true
+end
+
 local function station(f, slot, index, pos)
   -- 长队尾部出弯前保持纵列，不能提前向墙另一侧展开。
-  local file_back = (index-1)*2.1
+  local file_back = ((slot.rank or index)-1)*2.1
   local width = math.min(f.width, sample(f, slot.back).width, sample(f, file_back).width)
   local back = slot.back*width + file_back*(1-width)
   slot.width = width
   local base = sample(f,back)
   local along = (base.x-pos.x)*base.fx + (base.y-pos.y)*base.fy
-  local aim = sample(f,back-4.5)
+  local aim = sample(f, math.max(back-4.5, -4.5*width))
   local goal = offset(aim,aim.fx,aim.fy,0,slot.side*width)
-  return goal, along, (goal.x-pos.x)*aim.fx + (goal.y-pos.y)*aim.fy
+  local dx,dy = goal.x-pos.x,goal.y-pos.y
+  return goal, along, dx*aim.fx + dy*aim.fy, math.abs(dx*aim.fy-dy*aim.fx)
 end
 
 function formation.march(squad, tick)
@@ -140,25 +173,59 @@ function formation.march(squad, tick)
     end
   end
   if not f or f.target ~= target then f = assemble(squad,tick) end
+  -- 统计真实战线推进。更换领队、重复途经同一路点和在墙边来回摇晃都不能刷新战略计时。
+  local total, closest, best, score = 0, math.huge, nil, math.huge
+  for _,slot in ipairs(f.slots) do
+    local robot = storage.robots[slot.key]
+    local p = robot.entity.position
+    local d = length(p.x-target.position.x,p.y-target.position.y)
+    total = total+d
+    closest = math.min(closest,d)
+    local rank = d + (robot.type=="gpt" and 0 or robot.type=="claude" and 6 or 10)
+    if rank < score then score,best = rank,slot.key end
+  end
+  local remaining = total/#f.slots
+  if not f.best or remaining < f.best-.75 then f.best, f.advance = remaining, tick end
+  if f.reform_at and tick >= f.reform_at then
+    f = assemble(squad,tick,best)
+  end
   local guide = storage.robots[f.guide]
   local pos = guide.entity.position
   local front = length(pos.x-target.position.x,pos.y-target.position.y)
   if front <= 32 then f.assault = true end
   local near, late = false, 0
-  if not f.assault and #f.slots > 1 then record(f,guide,tick) end
+  if not f.assault and #f.slots > 1 then
+    if length(pos.x-f.anchor.x,pos.y-f.anchor.y) >= 1.5 then f.moved, f.anchor = tick, pos end
+    -- 窄路死锁先分流，再由最先通过瓶颈者领行。允许暂时离开队位，战略目标不变。
+    local jam = tick-f.moved >= 180 and ((f.waiting or 0)>=2 or f.width<.5)
+    if not f.reform_at and (jam or tick-f.advance >= 900) then f.reform_at = tick+720 end
+    if not f.reform_at then
+      record(f,guide,tick)
+      if f.width < .35 and not f.column then column(f) end
+      if f.width == 1 and f.column then
+        f.column = nil
+        for _,slot in ipairs(f.slots) do slot.rank = nil end
+      end
+    end
+  end
+  f.waiting = 0
   for i, slot in ipairs(f.slots) do
     local robot = storage.robots[slot.key]
     local p = robot.entity.position
     local d = length(p.x-target.position.x,p.y-target.position.y)
     if robot.braced or d <= 32 then near = true end
-    if f.assault or d <= 32 then
-      -- 接敌后各机型按自身射程展开，先进入射界者不回头集结。
-      if mobility.pursue(robot,target,tick) and i == 1 then squad.progress_tick = tick end
+    local nav = robot.nav
+    local detour = nav and nav.target==target and (nav.request or nav.waypoints)
+    if f.assault or f.reform_at or d <= 32 or (i>1 and detour) then
+      -- 分流时放开队位约束。接敌后各机型按自身射程展开，先进入射界者不回头集结。
+      slot.waiting = nil
+      mobility.pursue(robot,target,tick)
     elseif i > 1 then
-      local goal, lag, forward = station(f,slot,i,p)
+      local goal, lag, forward, lateral = station(f,slot,i,p)
       local pace = math.max(.22,math.min(1,(f.speed + lag*.009)/robot.cruise))
       if lag > 5 then late = late+1 end
-      if forward < .7 or (slot.waiting and forward < 2) then
+      if lateral < 2.4 and (forward < .7 or (slot.waiting and forward < 2)) then
+        f.waiting = f.waiting+1
         slot.waiting = true
         mobility.stop(robot)
       else
@@ -171,12 +238,12 @@ function formation.march(squad, tick)
       end
     end
   end
-  if not f.assault then
+  if not f.assault and not f.reform_at then
     local pace = #f.slots == 1 and 1 or f.speed/guide.cruise
     if late > #f.slots*.25 then pace = pace*.5 end
-    if mobility.pursue(guide,target,tick,pace) then squad.progress_tick = tick end
+    mobility.pursue(guide,target,tick,pace)
   end
-  return near
+  return near, remaining, closest
 end
 
 return formation

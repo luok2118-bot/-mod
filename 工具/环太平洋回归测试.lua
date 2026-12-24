@@ -206,7 +206,7 @@ script = {
   on_configuration_changed = function(fn) events.change = fn end,
   on_event = function(key, fn) events[key] = fn end,
 }
-commands = {add_command = function(name) assert(name == "pacific-rim-status") end}
+commands = {add_command = function(name) assert(name == "pacific-rim-status" or name == "pacific-rim-trace") end}
 rendering = {draw_animation = function(t)
   assert(data.raw.animation[t.animation])
   t.valid = true

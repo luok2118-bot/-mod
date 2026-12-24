@@ -190,3 +190,23 @@ for i = 1, 10 do
 end
 assert(r.entity.issued == before and r.entity.order.target == swarm[1])
 print("通过：落地减速按真实里程推进，射程边缘不中断射击命令")
+
+-- 每次折返都能接近一个中间路点，但队伍没有更接近虫巢，不得永久占住战略名额。
+setup()
+local forward=team[1].entity
+for cycle=1,68 do
+  if squad.target~=nest then break end
+  fail(1)
+  run(15)
+  local nav=team[1].nav
+  if nav and nav.request then
+    finish(nav.request,{{position=pos(1,0)},{position=pos(1,3)},{position=pos(6,3)}})
+  end
+  run(15)
+  forward.position=pos(1,3)
+  run(15)
+  forward.position=pos(1,0)
+  run(15)
+end
+assert(squad.target==spare and not storage.commitments[1][100] and squad.blacklist[100]>game.tick)
+print("通过：重复经过相同路点时释放原目标名额并换巢")

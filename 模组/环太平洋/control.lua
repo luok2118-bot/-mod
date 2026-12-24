@@ -32,11 +32,13 @@ local ATTACK_STUCK_TIMEOUT = 3600
 local BLACKLIST_TICKS = 1800
 local VISION_RADIUS = 24
 
+local trace = require("trace")
 local formation = require("formation")
 local mobility = require("mobility")
 local encounter = require("encounter")
 
 local function init_storage()
+  storage.traces = nil
   storage.frontlines = storage.frontlines or {}
   storage.robots = storage.robots or {}
   storage.commitments, storage.paths, storage.moving = {}, {}, {}
@@ -197,10 +199,10 @@ local function order_attack(squad, target, tick)
   sectors.claim(squad, target)
   squad.sleeping = nil
   squad.target = target
-  squad.last_dist = distance(squad.leader.position, target.position)
   squad.last_health = target.health
   squad.progress_tick = tick
-  formation.march(squad, tick)
+  local _, remaining, closest = formation.march(squad, tick)
+  squad.last_dist, squad.closest = remaining, closest
 end
 
 local function form_squad(members, zone, target, tick)
@@ -271,8 +273,7 @@ local function update_squad(key, squad, tick)
     if engaged then return true end
   end
   if squad.target then
-    local remaining = distance(leader.position, target.position)
-    local near = formation.march(squad, tick)
+    local near, remaining, closest = formation.march(squad, tick)
     if not near and zone.mode == 1 and target.type == "unit-spawner" and tick >= (squad.intercept_at or 0) then
       squad.intercept_at = tick + 60
       local urgent = targeting.intercept(squad, tick, is_hostile)
@@ -280,6 +281,9 @@ local function update_squad(key, squad, tick)
     end
     if not squad.last_dist or remaining < squad.last_dist - 0.5 then
       squad.progress_tick, squad.last_dist = tick, remaining
+    end
+    if not squad.closest or closest < squad.closest - 1 then
+      squad.progress_tick, squad.closest = tick, closest
     end
     if not squad.last_health or target.health < squad.last_health then squad.progress_tick = tick end
     squad.last_health = target.health
@@ -661,8 +665,14 @@ script.on_event(defines.events.on_entity_damaged, function(event)
   end
 end, filters)
 
-on_event("on_script_path_request_finished", mobility.finished)
-on_event("on_ai_command_completed", mobility.failed)
+on_event("on_script_path_request_finished", function(event)
+  if storage.traces then trace.event(event, storage.paths[event.id], true) end
+  mobility.finished(event)
+end)
+on_event("on_ai_command_completed", function(event)
+  if storage.traces then trace.event(event, event.unit_number, false) end
+  mobility.failed(event)
+end)
 on_event("on_biter_base_built", function(event)
   local e = event.entity
   if not (e and e.valid and e.type == "unit-spawner") then return end
@@ -796,6 +806,7 @@ script.on_event(defines.events.on_tick, function(event)
   end
   targeting.run(tick, is_hostile, order_attack)
   mobility.step(tick)
+  if storage.traces then trace.step(tick) end
   if tick % 30 == 0 then
     refresh_open_guis()
   end
@@ -807,6 +818,7 @@ end)
 
 -- ===== 命令 =====
 
+commands.add_command("pacific-rim-trace", {"pacific-rim.trace-help"}, trace.begin)
 commands.add_command("pacific-rim-status", {"pacific-rim.command-help"}, function(event)
   local message = {"pacific-rim.status", script.active_mods[script.mod_name]}
   if event.player_index then

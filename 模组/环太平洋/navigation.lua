@@ -1,0 +1,155 @@
+-- 原生全局寻路失效后，在真实碰撞层上做局部 A*。半格网格，按足底膨胀障碍。
+-- 规划只返回路点。移动、开门和碰撞仍交由游戏的单位 AI 执行。
+local navigation = {}
+local floor, ceil, abs, min, max = math.floor, math.ceil, math.abs, math.min, math.max
+local diagonal = math.sqrt(2) - 1
+local function octile(x, y)
+  x, y = abs(x), abs(y)
+  return max(x, y) + diagonal * min(x, y)
+end
+
+-- 二叉最小堆，等总代价时优先离出口近的节点。
+local function before(a, b)
+  return a.f < b.f or (a.f == b.f and a.h < b.h)
+end
+local function push(heap, node)
+  local i = #heap + 1
+  while i > 1 do
+    local parent = floor(i / 2)
+    if not before(node, heap[parent]) then break end
+    heap[i], i = heap[parent], parent
+  end
+  heap[i] = node
+end
+local function pop(heap)
+  local result, last = heap[1], table.remove(heap)
+  if #heap == 0 then return result end
+  local i = 1
+  while 2*i <= #heap do
+    local j = 2*i
+    if heap[j+1] and before(heap[j+1], heap[j]) then j = j+1 end
+    if not before(heap[j], last) then break end
+    heap[i], i = heap[j], j
+  end
+  heap[i] = last
+  return result
+end
+
+local function terrain(unit, origin, size, stride, avoid)
+  local blocked, cost = {}, {}
+  local box = unit.prototype.collision_box
+  local hw, hh = box.right_bottom.x, box.right_bottom.y
+  local function stamp(x1, y1, x2, y2, weight)
+    -- 恰好贴边时允许穿过一格宽的通道。
+    local l = max(-size, floor((x1 - hw - origin.x)*2)+1)
+    local r = min(size, ceil((x2 + hw - origin.x)*2)-1)
+    local t = max(-size, floor((y1 - hh - origin.y)*2)+1)
+    local b = min(size, ceil((y2 + hh - origin.y)*2)-1)
+    for y = t, b do
+      for i = stride*y+l, stride*y+r do
+        if weight then cost[i] = (cost[i] or 0) + weight else blocked[i] = true end
+      end
+    end
+  end
+  local edge = size/2 + 2
+  local area = {{origin.x-edge, origin.y-edge}, {origin.x+edge, origin.y+edge}}
+  local surface, mask = unit.surface, unit.prototype.collision_mask.layers
+  for _, tile in pairs(surface.find_tiles_filtered{area=area, collision_mask=mask}) do
+    local p = tile.position
+    stamp(p.x,p.y,p.x+1,p.y+1)
+  end
+  for _, e in pairs(surface.find_entities_filtered{area=area, collision_mask=mask}) do
+    if e.valid and e ~= unit and not (e.type == "gate" and e.force == unit.force) then
+      local bbox = e.bounding_box
+      local a,b = bbox.left_top, bbox.right_bottom
+      local mobile = e.type == "unit" or e.type == "character" or e.type == "spider-unit"
+      stamp(a.x,a.y,b.x,b.y,mobile and 4 or nil)
+      if mobile then stamp(a.x-.75,a.y-.75,b.x+.75,b.y+.75,.8) end
+      -- 给同阵营排在前面的机甲预留近端路线，代价有限，只有一条通道时仍可跟行。
+      local ally = e.type=="unit" and e.force==unit.force and storage.robots[e.unit_number]
+      local nav = ally and ally.nav
+      if nav and nav.waypoints then
+        local from, left = e.position, 7
+        for i=nav.cursor, #nav.waypoints do
+          local to = nav.waypoints[i]
+          local dx,dy = to.x-from.x, to.y-from.y
+          local steps = ceil(math.sqrt(dx*dx+dy*dy))
+          for j=1,min(left,steps) do
+            local x,y = from.x+dx*j/steps, from.y+dy*j/steps
+            stamp(x-.3,y-.3,x+.3,y+.3,1.2)
+          end
+          left,from = left-steps,to
+          if left<=0 then break end
+        end
+      end
+    end
+  end
+  -- 对已走失败的出口加临时代价，仍允许唯一的可行通路。
+  for _, p in ipairs(avoid or {}) do stamp(p.x-.9,p.y-.9,p.x+.9,p.y+.9,9) end
+  return blocked, cost
+end
+
+local offsets = {{1,0},{0,1},{-1,0},{0,-1},{1,1},{-1,1},{-1,-1},{1,-1}}
+function navigation.plan(unit, goal, radius, attempt, avoid)
+  local p = unit.position
+  local origin = {x=floor(p.x*2+.5)/2,y=floor(p.y*2+.5)/2}
+  local size = min(72, 32 + (attempt-1)*16)
+  local stride = 2*size+5
+  local blocked, cost = terrain(unit, origin, size, stride, avoid)
+  local gx, gy = (goal.x-origin.x)*2, (goal.y-origin.y)*2
+  local heap, best, closed = {}, {}, {}
+  local start = {x=0, y=0, id=0, g=0, h=octile(gx,gy), f=octile(gx,gy)}
+  push(heap, start)
+  best[0] = 0
+  local finish, frontier, nearest
+  while #heap > 0 do
+    local n = pop(heap)
+    if frontier and n.f >= frontier.f then break end
+    if not closed[n.id] then
+      closed[n.id] = true
+      local x,y = n.x,n.y
+      if (x-gx)^2+(y-gy)^2 <= (radius*2)^2 then finish = n break end
+      if abs(x)==size or abs(y)==size then
+        -- 目标在视窗外，选总成本最低的出口。U 形死路允许先往反方向撤。
+        if not frontier or before(n,frontier) then frontier = n end
+      else
+        if not nearest or n.h < nearest.h then nearest = n end
+        for k, step in ipairs(offsets) do
+          local dx,dy = step[1],step[2]
+          local id = n.id+dx+dy*stride
+          if not (closed[id] or blocked[id]) and
+            (k <= 4 or not (blocked[n.id+dx] or blocked[n.id+dy*stride])) then
+            local wall = blocked[id+1] or blocked[id-1] or blocked[id+stride] or blocked[id-stride]
+            local bend = n.dx and (dx~=n.dx or dy~=n.dy)
+            local g = n.g + (k<=4 and 1 or 1+diagonal) + (cost[id] or 0)
+              + (wall and .35 or 0) + (bend and .25 or 0)
+            if not best[id] or g < best[id] then
+              best[id] = g
+              local h = octile(gx-x-dx,gy-y-dy)
+              push(heap,{id=id,x=x+dx,y=y+dy,g=g,h=h,f=g+h,parent=n,dx=dx,dy=dy})
+            end
+          end
+        end
+      end
+    end
+  end
+  -- 近处封闭目标不能把队员引到视窗外。先尝试扩大搜索，再交给战略超时重新选巢。
+  if not finish and max(abs(gx),abs(gy))<size then
+    if size < 72 and frontier then return navigation.plan(unit,goal,radius,attempt+1,avoid) end
+    return
+  end
+  finish = finish or frontier or (nearest and nearest.h < start.h-4 and nearest)
+  if not finish or not finish.parent then return end
+  -- 只合并同向的连续线段，不跨过障碍角点。
+  local reverse, points, child = {}, {}, nil
+  while finish.parent do
+    if not child or child.dx~=finish.dx or child.dy~=finish.dy then
+      reverse[#reverse+1] = {x=origin.x+finish.x/2, y=origin.y+finish.y/2}
+    end
+    child, finish = finish, finish.parent
+  end
+  for i=#reverse,1,-1 do points[#points+1]=reverse[i] end
+  return points
+end
+
+return navigation
