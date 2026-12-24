@@ -134,8 +134,13 @@ assert(squad.battle)
 for _, r in ipairs(team) do r.entity.position = pos(27) end
 bait.position = pos(51)
 run(210)
+assert(squad.battle and team[3].nav.attack and team[3].nav.target==bait,
+  "仍有火箭在射程内，不能被旧战斗中心截断")
+bait.position=pos(58.5)
+run(210)
 assert(not squad.battle and squad.target == nest and team[1].nav.target == nest)
-local unreachable = bug(34, 43, 150)
+-- 旧用例相距 16 格，属于机枪、火箭都能射击的目标。改成三种武器都够不到。
+local unreachable = bug(34, 58, 150)
 swarm = {unreachable}
 run(30)
 assert(squad.battle)
@@ -269,3 +274,46 @@ end
 assert(losses==1 and not squad.members[3] and storage.reports[1].total.lost==1)
 assert(team[1].entity.valid and team[2].entity.valid and squad.target==nest)
 print("通过：孤立成员反复尝试脱困，两分钟仍无进展才自毁，正常记损且不波及主力")
+
+setup()
+squad.zone.mode=5
+local mobility=require("mobility")
+local foe=bug(898,12,2000)
+swarm={foe}
+run(30)
+local lock=true
+for _,r in ipairs(team) do
+  local e=r.entity
+  local send=e.commandable.set_command
+  e.commandable.set_command=function(c)
+    if lock then assert(c.type==defines.command.attack and c.target==foe,"交战期间收到非攻击命令") end
+    send(c)
+  end
+  assert(mobility.locked(r) and r.nav.attack and e.order.target==foe)
+  mobility.stop(r)
+  assert(not mobility.follow(r,nest,pos(55),game.tick,1))
+  assert(not mobility.shared(r,nest,{pos(5)},game.tick,1))
+  mobility.pursue(r,nest,game.tick)
+  mobility.breakaway(r,nest,{pos(-1)},game.tick)
+  assert(r.nav.target==foe and r.nav.fight)
+end
+local before=team[1].entity.issued
+fail(1)
+run(1)
+assert(team[1].entity.issued==before+1 and not next(storage.paths))
+squad.battle.origin=pos(-1000)
+swarm={}
+run(75)
+for _,r in ipairs(team) do assert(mobility.locked(r) and r.nav.target==foe) end
+lock,foe.valid=false,false
+run(30)
+assert(not squad.battle and team[1].nav.target==nest and not team[1].nav.fight)
+print("通过：交火时拒绝行军、停步、脱困和换路，攻击失败只补攻击，漏扫仍开火，击杀后续攻原巢")
+
+setup()
+squad.zone.mode=5
+nest.position=pos(4)
+nest.bounding_box={left_top=pos(1.5,-2.5),right_bottom=pos(6.5,2.5)}
+run(615)
+assert(team[1].nav.attack and team[1].entity.order.target==nest and #requests==0)
+print("通过：近战接触虫巢边缘后连续攻击，中心距离不会触发错误重规划")

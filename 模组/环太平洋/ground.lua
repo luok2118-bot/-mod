@@ -82,15 +82,15 @@ local function natural(e)
     (e.type=="tree" or (e.type=="simple-entity" and e.prototype.count_as_rock_for_filtered_deconstruction))
 end
 
-function ground.barrier(unit,goal)
-  local p,s=unit.position,unit.surface
+function ground.barrier(unit,goal,from,horizon)
+  local p,s=from or unit.position,unit.surface
   local dx,dy=goal.x-p.x,goal.y-p.y
   local d=math.sqrt(dx*dx+dy*dy)
   if d<.1 or not s.find_tiles_filtered then return end
   local x,y=dx/d,dy/d
   local box=unit.prototype.collision_box
   local w,h=box.right_bottom.x,box.right_bottom.y
-  local look=math.min(d,4.5)
+  local look=math.min(d,horizon or 4.5)
   local area={{p.x+math.min(0,x*look)-w,p.y+math.min(0,y*look)-h},
     {p.x+math.max(0,x*look)+w,p.y+math.max(0,y*look)+h}}
   local mask=unit.prototype.collision_mask.layers
@@ -103,7 +103,7 @@ function ground.barrier(unit,goal)
     local clear=entity and natural(entity)
     if first and a==first.entry and not clear then return end
     first={entry=a,exit=z,dx=x,dy=y,range=d,kind=entity and entity.type or "tile",
-      clear=clear and entity or nil}
+      object=entity,clear=clear and entity or nil}
   end
   for _,tile in pairs(s.find_tiles_filtered{area=area,collision_mask=mask}) do
     local q=tile.position
@@ -156,7 +156,7 @@ function ground.landing(unit,goal,reserved,last,state,block)
   return nil,state
 end
 
--- 小队共享越障时围绕首个可行落点分配落位。优先靠近目标方向，同时避开已占用和不可落脚的位置。
+-- 只在本机独立测得的对岸附近寻找备用落点。横向让位优先于向前多飞。
 local slot_offsets
 local function build_slot_offsets()
   local list = {}
@@ -172,17 +172,29 @@ local function build_slot_offsets()
   return list
 end
 
-function ground.slot(unit, base, goal, taken)
-  slot_offsets = slot_offsets or build_slot_offsets()
-  local list = {}
-  for _, o in ipairs(slot_offsets) do
-    local p = {x = base.x + o[1], y = base.y + o[2]}
-    local dx, dy = p.x - goal.x, p.y - goal.y
-    list[#list+1] = {p = p, score = dx*dx + dy*dy + o[3]*12}
+function ground.slot(unit,base,goal,taken,block)
+  slot_offsets=slot_offsets or build_slot_offsets()
+  local list,from={},unit.position
+  local dx,dy=base.x-from.x,base.y-from.y
+  local d=math.sqrt(dx*dx+dy*dy)
+  if d<.01 then return end
+  for i,o in ipairs(slot_offsets) do
+    local q={x=base.x+o[1],y=base.y+o[2]}
+    local advance=(o[1]*dx+o[2]*dy)/d
+    if advance>=-.2 and (q.x-from.x)^2+(q.y-from.y)^2<(goal.x-from.x)^2+(goal.y-from.y)^2
+      and not taken(q) then
+      list[#list+1]={p=q,score=o[3]*12+abs(advance)+i*.0001}
+    end
   end
-  table.sort(list, function(a, b) return a.score < b.score end)
-  for _, c in ipairs(list) do
-    if not (taken and taken(c.p)) and ground.recheck(unit, c.p) then return c.p end
+  table.sort(list,function(a,b) return a.score<b.score end)
+  for _,c in ipairs(list) do
+    local q=c.p
+    if not unit.surface.is_chunk_generated or unit.surface.is_chunk_generated({x=floor(q.x/32),y=floor(q.y/32)}) then
+      local crossed=ground.barrier(unit,q)
+      if crossed and not crossed.clear and crossed.kind==block.kind and crossed.object==block.object
+        and crossed.exit+1<=math.sqrt((q.x-from.x)^2+(q.y-from.y)^2)
+        and ground.recheck(unit,q) then return q end
+    end
   end
 end
 

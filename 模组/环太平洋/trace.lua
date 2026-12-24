@@ -25,6 +25,8 @@ local function snapshot(job, tick)
   local lines = {table.concat({"squad",job.key, mode, "zone",squad.zone.mode,
     "target",ref(squad.target),"guide",f.guide or "-", "leader",ref(squad.leader),
     "width",f.width or "-", "waiting",f.waiting or 0,
+    "formation",f.pattern or "-","virtual",xy(f.virtual),"changed",f.graph and f.graph.changed or 0,
+    "reservations",squad.traffic and #squad.traffic.paths or 0,
     "noProgress", tick-(squad.progress_tick or tick), "focus",ref(squad.battle and squad.battle.focus)}, " ")}
   for id in pairs(squad.members) do
     local r = storage.robots[id]
@@ -33,11 +35,15 @@ local function snapshot(job, tick)
       local ai = e.commandable
       local cmd = ai and ai.command
       local w=r.watch or {}
-      local state = r.clearing and "clear" or r.flight and "flight" or slots[id] and slots[id].waiting and "wait" or nav.attack and "fire"
+      local state = r.clearing and "clear" or r.flight and "flight" or slots[id] and slots[id].waiting and "wait"
+        or slots[id] and slots[id].yielding and "yield" or nav.attack and "fire"
         or nav.station and "follow" or nav.request and "request" or nav.retry and "retry"
+        or nav.shared and (f.corridor and "corridor" or "shared")
         or nav.waypoints and (nav.local_route and "astar" or "native") or nav.goal and "direct" or "hold"
       lines[#lines+1] = table.concat({"unit",ref(e),r.type,state,"cmd",cmd and cmd.type or "-",
         "target",ref(nav.target),"goal",xy(nav.goal),"age",tick-(nav.progress or tick),
+        "role",r.role or "-","locked",nav.fight and 1 or 0,"intercept",xy(r.intercept),
+        "gate",xy(f.gates and f.gates[id]),"airPos",xy(r.flight and r.flight.position),
         "waypoint",nav.cursor or 0,nav.waypoints and #nav.waypoints or 0,
         "request",nav.request or "-", "attempt",nav.attempt or 0,"failed",nav.failed and 1 or 0,
         "still",tick-(w.moved or tick),"localAge",tick-(w.since or tick),"escape",w.rounds or 0,
@@ -88,8 +94,38 @@ function trace.begin(event)
   player.print({"pacific-rim.trace-start",job.file})
 end
 
+-- 诊断叠层只跟随请求者。短生命周期保证结束采集、切换地表后不会留下标记。
+local function draw(job,player)
+  local squad=storage.squads[job.key]
+  if not (squad and player and player.connected and rendering and rendering.draw_line) then return end
+  local function line(a,b,color)
+    if not (a and b) then return end
+    local d=math.sqrt((b.x-a.x)^2+(b.y-a.y)^2)
+    if d<.05 then return end
+    local u=math.min(1,48/d)
+    rendering.draw_line{from={x=a.x,y=a.y},to={x=a.x+(b.x-a.x)*u,y=a.y+(b.y-a.y)*u},
+      color=color,width=2,time_to_live=15,surface=player.surface,players={job.player}}
+  end
+  for id in pairs(squad.members) do
+    local r=storage.robots[id]
+    local e=r and r.entity
+    if e and e.valid and e.force==player.force and e.surface==player.surface then
+      local nav,flight,f=r.nav or {},r.flight,squad.formation
+      if flight then line(flight.position or e.position,flight.to,{r=1,g=.72,b=.15})
+      elseif nav.attack and nav.target.valid then
+        line(e.position,nav.target.position,{r=1,g=.25,b=.2})
+        line(nav.target.position,r.intercept,{r=.9,g=.35,b=1})
+      else
+        line(e.position,nav.goal,{r=.2,g=.7,b=1})
+        if f and id==f.guide then line(e.position,f.virtual,{r=.25,g=1,b=.4}) end
+      end
+    end
+  end
+end
+
 function trace.step(tick)
   for index,job in pairs(storage.traces) do
+    if (tick-job.start)%15==0 then draw(job,game.get_player(index)) end
     if (tick-job.start)%60==0 then
       local player = game.get_player(index)
       if not player or not player.connected then

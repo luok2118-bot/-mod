@@ -208,3 +208,86 @@ end
 assert(#team.formation.slots==1 and team.formation.guide==10)
 assert(lone.solo and lone.boost==.35 and lone.nav.target==target and lone.watch.rounds>=2)
 print("通过：主力九台持续接敌，唯一行军的后卫保持加速、独立突击和脱困计时")
+
+reset()
+local traffic=require("traffic")
+local leadUnit,cross=storage.robots[1],storage.robots[2]
+leadUnit.cruise,cross.cruise=.065,.065
+leadUnit.entity.position,cross.entity.position={x=-2,y=0},{x=0,y=-2}
+local schedule=traffic.begin(team,0)
+traffic.lead(schedule,leadUnit,{x=4,y=0},1)
+local desired={x=0,y=4}
+local actual,speed,hold=traffic.route(schedule,cross,desired,1,1)
+assert(#schedule.paths==2 and (speed<1 or hold or actual~=desired))
+local other=traffic.begin({},0)
+assert(#other.paths==0 and other~=schedule and team.traffic==schedule)
+print("通过：提前协调十字路口的交叉轨迹，预约随小队隔离")
+
+reset()
+target.position.x=45
+run(16)
+local f=team.formation
+local pilot=storage.robots[f.guide]
+assert(f.gates[f.guide] and pilot.nav.station and pilot.nav.goal==f.gates[f.guide])
+assert(pilot.nav.goal.x>0 and pilot.nav.goal.x<45)
+local originalGate=pilot.entity.order
+run(45)
+assert(pilot.entity.order==originalGate,"进攻入口不能被领行指令反复覆盖")
+print("通过：攻巢前面向虫巢分线，领队保留自己的进攻入口")
+
+reset()
+run(480)
+local ref=team.leader.position
+local east=threat(71,ref.x+12,ref.y-1)
+local west=threat(72,ref.x+12,ref.y+1)
+east.health,west.health=150,150
+bugs={east,west}
+assert(encounter.update(team,tick,hostile))
+local board=team.tactics
+assert(board.reserved[71]>=150 and board.reserved[72]>=150)
+local hits={}
+for id=8,10 do
+  local round=assert(board.rounds[id])
+  assert(round.impact>tick and round.target==storage.robots[id].nav.target)
+  hits[round.target.unit_number]=true
+end
+assert(hits[71] and hits[72])
+east.position={x=ref.x+8,y=ref.y-1}
+west.position={x=ref.x+8,y=ref.y+1}
+assert(encounter.update(team,tick+15,hostile))
+assert(board.tracks[71].vx<0 and storage.robots[1].intercept.x<east.position.x)
+print("通过：火箭预计弹着分摊至两目标，后排受威胁时按敌人来向预测拦截点")
+
+reset()
+local hazard={type="fire",name="acid-splash-fire-spitter-medium",force=enemy,
+  position={x=8,y=0},valid=true,surface=surface}
+bugs={hazard,hazard}
+assert(not encounter.update(team,tick,hostile) and not team.battle)
+local tactics=require("tactics")
+assert(tactics.danger(team.tactics,hazard.position)==40,"重叠视野不能重复计算同一滩酸")
+hazard.valid=false
+assert(tactics.danger(team.tactics,hazard.position)==0)
+print("通过：绕开酸液时合并重叠观测，酸液不会被当作作战目标")
+
+reset()
+local rocketUnit=storage.robots[10]
+rocketUnit.entity.position={x=-27,y=0}
+local frontBug=threat(85,31,0)
+local rearBug2=threat(86,-26,0)
+bugs={frontBug,rearBug2}
+assert(encounter.update(team,tick,hostile))
+for i=5,7 do assert(storage.robots[i].nav.target==frontBug) end
+for i=8,9 do
+  local shooter=storage.robots[i]
+  assert(shooter.nav.attack and shooter.nav.target==rearBug2 and shooter.role=="cover")
+end
+assert(storage.robots[1].nav.target==frontBug and rocketUnit.nav.target==rearBug2)
+print("通过：本组正在追击射程外敌人时，够得着侧翼的火箭先打，前排继续拦截")
+
+reset()
+local armored=threat(87,12,0)
+armored.prototype={resistances={explosion={decrease=10,percent=.25}}}
+bugs={armored}
+assert(encounter.update(team,tick,hostile))
+assert(team.tactics.rounds[8].damage==142.5)
+print("通过：按运行时抗性比例与固定减伤计算预计火箭伤害")

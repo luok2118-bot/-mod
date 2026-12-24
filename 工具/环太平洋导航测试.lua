@@ -92,7 +92,14 @@ print("通过：一格闸门、水面、封闭区域和禁止斜穿墙角")
 entities={}
 wall(2,-5,3,5)
 local function side(route)
-  for _,a in ipairs(route) do if math.abs(a.y)>4 then return a.y end end
+  -- 用实际穿过墙体中线的那一段取样。净空代价可能让路径提前开始横移。
+  local last=p(0)
+  for _,a in ipairs(route) do
+    if last.x<2.5 and a.x>=2.5 then
+      return last.y+(a.y-last.y)*(2.5-last.x)/(a.x-last.x)
+    end
+    last=a
+  end
   error("未绕过障碍")
 end
 local y=side(navigation.plan(r.entity,p(12),.5,1))
@@ -185,8 +192,13 @@ print("通过：80 组矩形拦截分配与穷举最优值一致")
 
 -- 导出只写请求者的本地文件，采集开始、结束和事件记录都不能改变机甲命令。
 local trace=require("trace")
-local texts={}
-script={active_mods={["pacific-rim"]="0.7.0"},mod_name="pacific-rim"}
+local texts,lines={},0
+rendering={draw_line=function(q)
+  assert(#q.players==1 and q.players[1]==4 and q.time_to_live==15 and q.surface==surface)
+  assert(q.from.x and q.to.y and (q.to.x-q.from.x)^2+(q.to.y-q.from.y)^2<=48^2+.001)
+  lines=lines+1
+end}
+script={active_mods={["pacific-rim"]="1.0.0"},mod_name="pacific-rim"}
 local observer={index=4,force=force,surface=surface,position=p(1000),connected=true}
 observer.print=function(t) observer.message=t[1] end
 game={tick=6000,get_player=function(i) assert(i==4) return observer end}
@@ -208,6 +220,8 @@ for t=6001,10200 do if storage.traces then trace.step(t) end end
 assert(not storage.traces and #texts==75 and observer.message=="pacific-rim.trace-done")
 assert(texts[3]:find("obstacle 3.00,0.00",1,true) and texts[4]:find("result 1",1,true))
 assert(observer.selected.commandable.command==previous)
+assert(lines>0 and texts[2]:find("formation ",1,true) and texts[2]:find("locked ",1,true))
+rendering=nil
 print("通过：诊断覆盖 70 秒，记录寻路回调及引擎指令，仅写发起者文件且不干预命令")
 
 -- 按实际步态推进机甲。模拟引擎对被建筑挡住的直达指令报错，异步寻路也返回空路径。
@@ -248,3 +262,73 @@ for tick=0,2800 do
 end
 assert(entered and retreated and escaped and attacked, "未走完脱困、续行、接敌的完整流程")
 print("通过：按实际步态绕出 U 形厂区，恢复长途行军，接近虫巢后发出攻击命令")
+
+local corridor=require("corridor")
+clear()
+local scout=unit(1,p(0),"gpt")
+local map={}
+local path=assert(corridor.plan(map,scout.entity,p(80)))
+verify(path,p(0))
+local graph=map.graph
+wall(8,-12,10,3)
+local bypass,cost=corridor.plan(map,scout.entity,p(80))
+assert(bypass and map.graph==graph and graph.changed>0 and graph.changed<#graph.nodes)
+verify(bypass,p(0))
+local old_exit=bypass[1]
+scout.entity.position=p(2)
+entities={}
+wall(8,-3,10,12)
+local updated,newcost=corridor.plan(map,scout.entity,p(80))
+assert(updated and map.graph==graph and graph.km>0 and graph.changed>0)
+verify(updated,p(2))
+assert(old_exit.y*updated[1].y<0 or old_exit.y==0 or updated[1].y==0)
+local _,cold=corridor.plan({},scout.entity,p(80))
+assert(cold==newcost and cost>0)
+local _,unchanged=corridor.plan(map,scout.entity,p(80))
+assert(unchanged==newcost and graph.changed==0)
+entities={}
+local open,lower=corridor.plan(map,scout.entity,p(80))
+assert(lower<newcost and #open==1 and map.graph==graph)
+print("通过：D* Lite 复用窗口，前导移动和两次封路后重算局部边，拆墙后恢复直行")
+
+clear()
+local leader=unit(1,p(0),"gpt")
+local mission=nest(80)
+local group={members={[1]=true},leader=leader.entity,target=mission}
+wall(8,-4,10,4)
+formation.march(group,0)
+assert(group.formation.corridor and leader.nav.shared and leader.nav.waypoints)
+verify(leader.nav.waypoints,p(0))
+local once=leader.nav.shared
+formation.march(group,45)
+assert(leader.nav.shared==once)
+entities={}
+formation.march(group,90)
+assert(not leader.nav.shared and leader.nav.goal==mission.position)
+print("通过：行军提前识别前方封路，实际接入共享路线，拆墙后恢复长途任务")
+
+clear()
+local follower=unit(1,p(0),"claude")
+wall(2,-4,3,4)
+assert(not mobility.shared(follower,mission,{p(5,0)},0,1))
+local chain={p(0,5),p(4,5),p(4,0)}
+assert(mobility.shared(follower,mission,chain,15,1))
+assert(follower.nav.goal==chain[1],"不能隔墙切到回折路线的另一边")
+print("通过：未走过的队员按自身碰撞验证共享路线入口，拒绝隔墙接入")
+
+-- 同一起点连续增删两道墙与窄门，将增量修复的总代价与每轮全新建图进行比对。
+clear()
+local probe=unit(1,p(0),"gpt")
+local memory={}
+for frame=1,32 do
+  entities={}
+  local gap=(frame*11)%25-12
+  wall(6,-26,8,gap-1.5)
+  wall(6,gap+1.5,8,26)
+  if frame%4~=0 then wall(14,-(frame%5+2),16,frame%9+3) end
+  local route,price=corridor.plan(memory,probe.entity,p(80))
+  local _,exact=corridor.plan({},probe.entity,p(80))
+  assert(route and exact==price,"动态通道代价与重新建图不一致")
+  verify(route,p(0))
+end
+print("通过：32 次窄门移动和临时封路，增量路线无碰撞，总代价逐次与重新建图一致")

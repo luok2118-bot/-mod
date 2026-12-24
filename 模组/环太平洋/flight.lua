@@ -4,6 +4,7 @@ local mobility = require("mobility")
 local damage = require("damage")
 local lighting = require("lighting")
 local flight = {}
+local min,max=math.min,math.max
 local WINDUP, HALF, COOLDOWN = 12,32,60
 local prefix = "pacific-rim-jump-"
 
@@ -45,6 +46,12 @@ local function draw(f,e,frame)
     pose=31-math.floor(1.5*(1-math.cos(2*math.pi*cycles*(frame-31)/(f.duration-63)))+.5)
   end
   local x,y = f.from.x+f.dx*t, f.from.y+f.dy*t
+  if f.turn then
+    local a=min(1,max(0,(frame-f.turn.frame)/HALF))
+    local w=a*a*(3-2*a)
+    x,y=x+f.turn.x*w,y+f.turn.y*w
+  end
+  f.position={x=x,y=y}
   local pos = {x=x,y=y-h}
   local function layer(key,suffix,point,level,stream)
     local obj = f.layers[key]
@@ -103,17 +110,13 @@ function flight.reset()
   storage.flights={}
 end
 
-local function plan_taken(plan, q)
-  for _, u in pairs(plan.used or {}) do
-    if (q.x-u.x)^2+(q.y-u.y)^2 < 6.25 then return true end
+-- 落点由有效航段本身持有。取消、死亡或读档重建时无须清理第二份预约表。
+local function occupied(squad,id,q)
+  for key in pairs(squad.members) do
+    local other=storage.flights[key]
+    if key~=id and other and (q.x-other.to.x)^2+(q.y-other.to.y)^2<6.25 then return true end
   end
   return false
-end
-
-local function plan_valid(plan, squad, e, goal, tick)
-  return plan and plan.surface == e.surface.index and plan.target == squad.target
-    and tick - plan.tick <= 900
-    and (plan.goal.x-goal.x)^2 + (plan.goal.y-goal.y)^2 <= .04
 end
 
 function flight.try(robot,squad,tick,goal,block)
@@ -126,38 +129,12 @@ function flight.try(robot,squad,tick,goal,block)
     robot.crossing=nil
     return false
   end
-  local function reserved(q)
-    for _,other in pairs(storage.flights) do
-      if other.surface==e.surface.index and (q.x-other.to.x)^2+(q.y-other.to.y)^2<6.25 then return true end
-    end
-    return false
-  end
-  -- 同一小队共用越障方案：首个受阻成员确定共同落点区域，其余成员分配到相邻落位。
-  local plan=squad.crossing
-  if not plan_valid(plan,squad,e,goal,tick) then
-    plan,squad.crossing=nil,nil
-  end
-  local q,probe
-  if plan then
-    local id=e.unit_number
-    q=plan.used[id]
-    if not q then
-      local function taken(candidate)
-        return reserved(candidate) or plan_taken(plan,candidate)
-      end
-      q=ground.slot(e,plan.q,goal,taken)
-      if not q then
-        q,probe=ground.landing(e,goal,taken,robot.previous_jump,robot.crossing,block)
-      end
-      if q then plan.used[id]=q end
-    end
-  else
-    q,probe=ground.landing(e,goal,reserved,robot.previous_jump,robot.crossing,block)
-    if q then
-      plan={surface=e.surface.index,target=squad.target,goal={x=goal.x,y=goal.y},
-        q=q,from={x=p.x,y=p.y},tick=tick,used={[e.unit_number]=q}}
-      squad.crossing=plan
-    end
+  block=block or ground.barrier(e,goal)
+  if not block or block.clear then robot.crossing=nil return false end
+  -- 每台机甲必须独立确认自己脚下的障碍、对岸和航程。队友只影响落脚间距。
+  local q,probe=ground.landing(e,goal,function() return false end,robot.previous_jump,robot.crossing,block)
+  if q and occupied(squad,e.unit_number,q) then
+    q=ground.slot(e,q,goal,function(point) return occupied(squad,e.unit_number,point) end,block)
   end
   robot.crossing=probe
   if not q then
@@ -199,15 +176,22 @@ function flight.step(tick)
         robot.jump_after,robot.previous_jump,robot.flight_result=tick+COOLDOWN,f.from,"land"
         robot.phase,robot.last_pos,robot.bypass_until=0,nil,tick+180
         robot.stranded,robot.obstacle_at=nil,nil
-        if squad.crossing and squad.crossing.used and squad.crossing.used[id] then
-          squad.crossing.used[id]=nil
-        end
         if squad.formation and squad.formation.guide==id then squad.formation=nil end
         squad.next_audit=0
         cloud(e,"impact",e.position,48)
         e.surface.play_sound{path=prefix.."land",position=e.position}
       end
     elseif frame>=0 then
+      -- 巡航转入下降前复核一次，提前 32 帧平滑改降；最终触地仍需重新核验。
+      if f.duration>64 and frame==f.duration-HALF-1 and not ground.recheck(e,f.to) then
+        local goal=squad.target.position
+        local block=ground.barrier(e,goal)
+        local alt=block and ground.slot(e,f.to,goal,function(q) return occupied(squad,id,q) end,block)
+        if alt then
+          f.turn={frame=frame,x=alt.x-f.to.x,y=alt.y-f.to.y}
+          f.to=alt
+        end
+      end
       if f.duration>64 and f.wash.valid then
         if frame==32 then f.wash.animation_speed=0 end
         if frame==f.duration-32 then f.wash.animation_speed=1 end

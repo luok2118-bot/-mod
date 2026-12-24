@@ -3,6 +3,7 @@ local bay = require("bay")
 local balance = require("prototypes.balance")
 local upgrades = require("upgrades")
 local navigation = require("navigation")
+local ground = require("ground")
 local mobility = {}
 local flags = {
   prefer_straight_paths = false, cache = false,
@@ -10,6 +11,30 @@ local flags = {
 }
 local function distance(a, b)
   return math.sqrt((a.x-b.x)^2 + (a.y-b.y)^2)
+end
+
+-- 交战锁由本机所在的战斗组授予和释放。所有低优先级行为都要在改写 nav
+-- 之前让行，包括异步路径、临时让路和站位。主动换敌也只用另一条攻击命令。
+function mobility.locked(robot)
+  local nav=robot.nav
+  return nav and nav.fight and nav.target.valid
+end
+
+function mobility.release(robot)
+  if robot.nav then robot.nav.fight=nil end
+  robot.role,robot.intercept=nil,nil
+end
+
+-- 大型虫巢的中心离碰撞边缘数格，近战已接触时不能误判为原地寻路失败。
+function mobility.range_distance(pos,target)
+  local center=distance(pos,target.position)
+  if target.type~="unit-spawner" or center>8 then return center end
+  local box=target.bounding_box
+  if not box then return center end
+  local a,b=box.left_top,box.right_bottom
+  local x=math.max(0,a.x-pos.x,pos.x-b.x)
+  local y=math.max(0,a.y-pos.y,pos.y-b.y)
+  return math.sqrt(x*x+y*y)
 end
 
 local function command(robot, order)
@@ -26,13 +51,36 @@ local function cancel(robot)
   storage.moving[robot.entity.unit_number] = nil
 end
 
+local function fire(robot,nav,tick)
+  nav.attack,nav.failed,nav.retry,nav.progress=true,nil,nil,tick
+  nav.best=distance(robot.entity.position,nav.target.position)
+  command(robot,{type=defines.command.attack,target=nav.target})
+end
+
+function mobility.engage(robot,target,tick,role)
+  local nav,unit=robot.nav,robot.entity
+  robot.role=role
+  if nav and nav.target==target and nav.attack then
+    nav.fight,nav.pace=true,1
+    if nav.failed then fire(robot,nav,tick) end
+    return
+  end
+  cancel(robot)
+  nav={target=target,fight=true,pace=1,radius=math.max(3,balance[robot.type].range-1)}
+  robot.nav,robot.last_pos=nav,unit.position
+  storage.moving[unit.unit_number]=true
+  fire(robot,nav,tick)
+end
+
 function mobility.stop(robot, reset)
+  if not reset and mobility.locked(robot) then return end
   local unit = robot.entity
   if reset then
     -- 旧档里的 speed 可能仍是上一版的数值，按实体原有底盘等级恢复。
     local level = tonumber(unit.name:match("%-c(%d+)$")) or 0
     robot.cruise = upgrades.stats(robot.type, balance[robot.type], 0, level).speed
-    robot.phase = 0
+    robot.phase,robot.role,robot.intercept,robot.lane = 0,nil,nil,nil
+    robot.station,robot.exhausted,robot.yielded=nil,nil,nil
   end
   if not reset and not robot.nav then return end
   cancel(robot)
@@ -64,7 +112,11 @@ function mobility.audit(robot, tick)
   else
     return
   end
-  cancel(robot)
+  if nav.attack and nav.target.valid then
+    fire(robot,nav,tick)
+  else
+    cancel(robot)
+  end
 end
 
 -- 行走帧由引擎按距离推进。限速曲线用同样的里程，受阻时不会原地计步。
@@ -84,8 +136,20 @@ function mobility.step(tick)
       if d < 0.5 then robot.phase = (robot.phase + d) % bay.step end
       robot.last_pos = pos
       local speed = robot.cruise * drive(robot.phase)
+      -- 交火时引擎报错只补发攻击。不能在射程内发 stop 等待一次全局寻路。
+      if nav.attack and nav.target.valid and tick%5==0 then
+        local ai=unit.commandable
+        local current=ai.command
+        if ai.has_command==false or (current and current.type~=defines.command.attack) then
+          nav.failed=true
+        end
+      end
+      if nav.failed and nav.attack and nav.target.valid and (nav.fight
+        or mobility.range_distance(pos,nav.target)<=balance[robot.type].range+.5) then
+        fire(robot,nav,tick)
+      end
       local aiming = nav.attack and nav.target.valid
-        and distance(pos, nav.target.position) <= balance[robot.type].range + 0.5
+        and mobility.range_distance(pos,nav.target) <= balance[robot.type].range + 0.5
       if aiming then
         robot.combat_until = tick + 300
         robot.release_at = tick + (robot.type == "deepseek" and 36 or 15)
@@ -206,6 +270,7 @@ end
 
 -- 单机脱困的局部路点与正常寻路共用执行器，战斗仍可随时接管。
 function mobility.breakaway(robot,target,points,tick)
+  if mobility.locked(robot) then return end
   cancel(robot)
   if not points then return end
   local unit = robot.entity
@@ -216,7 +281,8 @@ function mobility.breakaway(robot,target,points,tick)
 end
 
 -- 编队路点会移动，保留战略目标以便随时切入交战。路点小幅漂移不重发命令。
-function mobility.follow(robot, target, point, tick, pace, tactical)
+function mobility.follow(robot, target, point, tick, pace, tactical, side)
+  if mobility.locked(robot) then return false end
   local unit, nav = robot.entity, robot.nav
   if not tactical and tick < (robot.bypass_until or 0) then return false end
   if not nav or nav.target ~= target or not nav.station then
@@ -251,7 +317,10 @@ function mobility.follow(robot, target, point, tick, pace, tactical)
     end
     nav.waypoints,nav.goal=nil,nil
   end
-  if not nav.goal or distance(nav.goal,point) >= 2.4 or
+  -- 让路横移小于普通队位的重发阈值，车道改变时也要立即执行。
+  local switch=nav.side~=side
+  nav.side=side
+  if not nav.goal or switch or distance(nav.goal,point) >= 2.4 or
     (distance(p,nav.goal) < 1.25 and distance(nav.goal,point) > .6) then
     move(robot,nav,point,.5,tick)
   end
@@ -260,30 +329,52 @@ end
 
 -- 全队或子队共享一条已验证路线。每个成员独立推进自己的路点游标。
 function mobility.shared(robot, target, points, tick, pace)
-  if not (points and #points > 0) then return false end
+  if mobility.locked(robot) then return false end
+  if not (points and #points > 0) or robot.exhausted==points then return false end
   local unit, nav = robot.entity, robot.nav
   local pos = unit.position
+  if nav and (nav.request or nav.attack) then return false end
   if not nav or nav.target ~= target or nav.station or nav.shared ~= points then
     cancel(robot)
     nav = {target = target, radius = math.max(3, balance[robot.type].range - 1),
       progress = tick, pace = pace or 1, shared = points}
     robot.nav, robot.last_pos = nav, pos
     storage.moving[unit.unit_number] = true
-    local best, cursor = math.huge, 1
-    for i = 1, #points do
-      local d = distance(pos, points[i])
-      if d < best then best, cursor = d, i end
+    -- 投影到线段，沿最近一段的前方出口汇入；不能把身后的旧拐点当目的地。
+    local best,cursor=distance(pos,points[1]),1
+    for i=2,#points do
+      local a,b=points[i-1],points[i]
+      local x,y=b.x-a.x,b.y-a.y
+      local u=math.min(1,math.max(0,((pos.x-a.x)*x+(pos.y-a.y)*y)/math.max(.001,x*x+y*y)))
+      local d=distance(pos,{x=a.x+x*u,y=a.y+y*u})
+      if d<best and u>.02 then best,cursor=d,i end
+    end
+    -- 投影靠近折返路线另一侧时，隔墙的出口可能更近。逐段退回到本机可达的入口。
+    while cursor>0 and ground.barrier(unit,points[cursor],nil,math.min(48,distance(pos,points[cursor]))) do
+      cursor=cursor-1
+    end
+    if cursor==0 then
+      robot.exhausted=points
+      cancel(robot)
+      return false
     end
     nav.cursor, nav.waypoints = cursor, points
   end
   nav.pace = pace or 1
-  if nav.failed or nav.retry then return false end
+  if nav.goal and distance(pos,nav.goal)<nav.best-.35 then
+    nav.progress,nav.best=tick,distance(pos,nav.goal)
+  end
+  if nav.failed or nav.retry or tick-nav.progress>=150 then
+    robot.exhausted=points
+    return false
+  end
   local points_ = nav.waypoints
   if not points_ then return false end
   local i = nav.cursor or 1
   while points_[i] and distance(pos, points_[i]) <= .65 do i = i + 1 end
   nav.cursor = i
   if not points_[i] then
+    robot.exhausted=points
     nav.waypoints, nav.goal = nil, nil
     return false
   end
@@ -295,10 +386,11 @@ end
 
 -- 同一目标只在进入火力范围、转过路口或受阻时才换指令。
 function mobility.pursue(robot, target, tick, pace)
+  if mobility.locked(robot) then return end
   local unit, nav = robot.entity, robot.nav
   local range = balance[robot.type].range
   local pos, goal = unit.position, target.position
-  local d = distance(pos, goal)
+  local d = mobility.range_distance(pos,target)
   if not nav or nav.station or nav.target ~= target or nav.shared then
     cancel(robot)
     nav = {target = target, radius = math.max(3, range - 1), progress = tick}
@@ -309,6 +401,7 @@ function mobility.pursue(robot, target, tick, pace)
   -- 在射程边缘提前交接给原生武器。小幅拉开时保持攻击命令，不来回切换寻路。
   local close = d <= range
   if close and not nav.attack then nav.retry, nav.failed = nil, nil end
+  if nav.attack and nav.failed and d<=range+.5 then fire(robot,nav,tick) return end
   if close or (not (nav.request or nav.waypoints or nav.retry) and d <= nav.radius + 2)
     or (nav.attack and d <= nav.radius + 5) then
     if not nav.attack and not nav.failed and not nav.retry then

@@ -65,9 +65,10 @@ function navigation.terrain(unit, origin, size, stride, avoid, want_clear)
       local mobile = e.type == "unit" or e.type == "character" or e.type == "spider-unit"
       stamp(a.x,a.y,b.x,b.y,mobile and 4 or nil)
       if mobile then stamp(a.x-.75,a.y-.75,b.x+.75,b.y+.75,.8) end
-      -- 给同阵营排在前面的机甲预留近端路线，代价有限，只有一条通道时仍可跟行。
+      -- 队外只按当前实体碰撞处理，绝不读取其意图或预留路线。
       local ally = e.type=="unit" and e.force==unit.force and storage.robots[e.unit_number]
-      local nav = ally and ally.nav
+      local self=ally and storage.robots[unit.unit_number]
+      local nav = self and self.squad_key and self.squad_key==ally.squad_key and ally.nav
       if nav and nav.waypoints then
         local from, left = e.position, 7
         for i=nav.cursor, #nav.waypoints do

@@ -17,7 +17,7 @@ local function mech(model, attack, collision_half, weapon, chassis)
   attack.damage_modifier = (attack.damage_modifier or 1) * stats.damage
   local ranged = model ~= "gpt"
   -- 只在敌人逼近时才横移，始终朝向交火目标。射程外不做随机走位。
-  local spacing = model == "claude" and 5 or 8
+  local spacing = model == "claude" and 14 or 25
   attack.min_attack_distance = stats.range
   attack.sound, attack.cyclic_sound = sounds.attack[model], nil
   -- 步态由移动距离推进，攻击按机甲武器的冷却时间播放一轮。

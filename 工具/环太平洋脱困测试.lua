@@ -344,3 +344,55 @@ obstacle("gate",3,0,force)
 for tick=0,1050 do march(tick) end
 assert(r.watch.rounds>=2 and not r.flight and not r.crossing and #sounds==0)
 print("通过：队友、玩家、车辆与己方可开启的门不会触发飞行")
+
+-- 同队越障只共享落脚间距，不能借队友的障碍或沿用已经取消的落点。
+reset()
+local a1,a2=unit(1,0,"gpt"),unit(2,30,"claude")
+wall(1,-3,2,3)
+a1.watch,a2.watch={obstructed=0},{obstructed=0}
+assert(flight.try(a1,team,60,nest.position))
+local bank=a1.flight.to
+assert(not flight.try(a2,team,60,nest.position))
+wall(31,-3,32,3)
+assert(flight.try(a2,team,75,nest.position) and a2.flight.to.x>=33)
+flight.cancel(a1)
+local a3=unit(3,0,"deepseek")
+a3.watch={obstructed=0}
+assert(flight.try(a3,team,90,nest.position))
+assert(a3.flight.to.x==bank.x and a3.flight.to.y==bank.y)
+local a4=unit(4,0,"claude")
+a4.watch={obstructed=0}
+assert(flight.try(a4,team,90,nest.position))
+assert((a4.flight.to.x-bank.x)^2+(a4.flight.to.y-bank.y)^2>=6.25)
+print("通过：逐机验证障碍与对岸，只在同队预约落点，取消起飞立即释放")
+
+reset()
+r=unit(1,0,"deepseek")
+for x=1,35 do tiles[#tiles+1]={position=p(x)} end
+r.watch={obstructed=0}
+assert(flight.try(r,team,60,nest.position))
+local course,available=r.flight,surface.can_place_entity
+local original=course.to
+surface.can_place_entity=function(q)
+  if q.position.x==original.x and q.position.y==original.y then return false end
+  return available(q)
+end
+for tick=61,course.start+12+course.duration do flight.step(tick) end
+surface.can_place_entity=available
+assert(course.turn and r.entity.transfers==1 and r.entity.position==course.to)
+assert(course.to.x~=original.x or course.to.y~=original.y)
+print("通过：跨水途中临时占位，下降前改降并只在最终落脚时转移一次")
+
+reset()
+local own=unit(1,0,"gpt")
+local neighbor={squad_key=2}
+storage.robots[2]=setmetatable(neighbor,{__index=function(_,k)
+  assert(k~="nav","不可读取另一支编队的导航计划")
+end})
+entities[1]={type="unit",force=force,unit_number=2,bounding_box=box(1,-.5,2,.5),valid=true,position=p(1.5)}
+local _,cost=require("navigation").terrain(own.entity,p(0),20,43)
+assert(cost[3] and not cost[12])
+neighbor.squad_key,neighbor.nav=1,{cursor=1,waypoints={p(8)}}
+_,cost=require("navigation").terrain(own.entity,p(0),20,43)
+assert(cost[12])
+print("通过：他队只占实际位置，同队才预估未来路径")
