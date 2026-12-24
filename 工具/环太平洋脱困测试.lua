@@ -110,20 +110,15 @@ tiles={}
 assert(#plan()==5)
 print("通过：避开封闭坡道，墙或水面包围时整批等待，恢复通行后正常部署")
 
--- 其他成员在推进，受阻成员反复切换队位和请求，独立计时仍然生效。
+-- 前导不受阻，只有后排需要起飞。已确认的障碍在第一次决策就越过。
 local function jam(kind)
   reset()
   local guide=unit(1,10,"gpt")
   local r=unit(2,0,kind)
   prison(0,0,.55)
-  for t=0,60 do
-    guide.entity.position=p(10+t*.037)
-    if t==30 then mobility.stop(r) end
-    march(t)
-    if t<60 then assert(not r.flight and #sounds==0) end
-    assert(not guide.flight)
-  end
-  assert(r.flight and r.flight.duration==64 and not r.nav and not team.formation.reform_at)
+  march(0)
+  assert(not guide.flight and r.flight and r.flight.start==0 and r.flight.windup==3)
+  assert(r.flight.duration==28 and not r.nav and not team.formation.reform_at)
   return r
 end
 for _,kind in ipairs({"gpt","claude","deepseek"}) do
@@ -132,28 +127,31 @@ for _,kind in ipairs({"gpt","claude","deepseek"}) do
   local e=r.entity
   local expected=f.to
   assert(f.distance>=3 and f.distance<=5 and f.name:find(kind,1,true))
-  for t=61,135 do
+  local finish=f.start+f.windup+f.duration
+  for t=1,finish-1 do
     march(t)
     assert(e.position.x==0 and not r.nav)
-    if t>=72 then
-      local frame=t-72
-      assert(f.layers.body.animation_frame==math.min(frame,63-frame))
+    if t>=f.windup then
+      local frame=t-f.windup
+      local pose=math.floor(31*math.min(frame,f.duration-1-frame)/(f.half-1)+.5)
+      assert(f.layers.body.animation_frame==pose)
       assert(f.layers.fire.animation_frame==f.layers.body.animation_frame)
-      if frame==31 then assert(f.layers.body.target.y<f.layers.shadow.target.y-2) end
+      if frame==f.half-1 then assert(f.layers.body.target.y<f.layers.shadow.target.y-2) end
     end
   end
-  for t=136,165 do march(t) end
+  for t=finish,math.ceil(finish/15)*15 do march(t) end
   assert(not r.flight and not next(storage.flights) and e.position==expected and e.transfers==1)
   assert(r.entity==e and e.health==119 and e.quality=="rare" and r.report.kills==8)
-  assert(r.nav and r.nav.target==nest and r.jump_after==196 and not f.layers.body.valid)
+  assert(r.nav and r.nav.target==nest and r.jump_after==finish+6 and not f.layers.body.valid)
   assert(#sounds==2 and sounds[1]=="pacific-rim-jump-lift" and sounds[2]=="pacific-rim-jump-land")
 end
-print("通过：三机型独立脱困、64 帧空中姿态和投影、起降双音效、原实体落地归队")
+print("通过：三机型独立脱困、短跳逐帧姿态和投影、起降双音效、原实体落地归队")
 
 for _,cause in ipairs({"敌群","受伤","战斗","墙","被占","传送失败","失效","升级","目标消失"}) do
   local r=jam("claude")
-  for t=61,90 do march(t) end
   local f=r.flight
+  local mid=f.start+f.windup+f.half-1
+  for t=1,mid do march(t) end
   if cause=="敌群" then threats=1
   elseif cause=="受伤" then r.combat_until=1050
   elseif cause=="战斗" then r.engaged=true
@@ -163,7 +161,7 @@ for _,cause in ipairs({"敌群","受伤","战斗","墙","被占","传送失败",
   elseif cause=="失效" then r.entity.valid=false
   elseif cause=="升级" then flight.reset()
   else nest.valid=false end
-  for t=91,136 do flight.step(t) end
+  for t=mid+1,f.start+f.windup+f.duration do flight.step(t) end
   assert(not r.flight and not next(storage.flights) and not r.entity.transfers,cause)
   assert(#sounds==1 and not f.layers.fire.valid and not f.wash.valid)
 end
@@ -227,11 +225,13 @@ for _,pilot in ipairs({a,b2}) do
 end
 local left,right=a.flight.to,b2.flight.to
 assert((left.x-right.x)^2+(left.y-right.y)^2>=6.25)
-for tick=301,376 do flight.step(tick) end
+local until_tick=300+a.flight.windup+math.max(a.flight.duration,b2.flight.duration)
+for tick=301,until_tick do flight.step(tick) end
 assert(a.entity.transfers==1 and b2.entity.transfers==1)
 a.watch={detached=true,rounds=2,obstructed=0}
-assert(not flight.try(a,team,377,nest.position))
-print("通过：无停滞不飞，射击和受伤后禁飞，同时起飞互斥落点，落地冷却生效")
+wall(a.entity.position.x+1,-12,a.entity.position.x+2,12)
+assert(not flight.try(a,team,until_tick+1,nest.position))
+print("通过：无障碍不飞，射击和受伤后禁飞，同时起飞互斥落点，落地冷却生效")
 
 -- 已在步行绕路的机甲不能被强行拉回正向航线。
 reset()
@@ -283,24 +283,24 @@ print("通过：战圈外绕路归队，不起飞，进入射程立即切回攻�
 reset()
 r=unit(1,0,"deepseek")
 for x=1,130 do tiles[#tiles+1]={position=p(x)} end
-for tick=0,90 do
+for tick=0,15 do
   march(tick)
-  if tick==60 or tick==75 then
-    assert(r.crossing and r.crossing.cursor>48 and not r.flight)
+  if tick==0 then
+    assert(r.crossing and r.crossing.cursor>128 and not r.flight)
   end
 end
 local long=assert(r.flight)
-assert(long.to.x>=132 and long.to.x<=134 and long.duration>800 and long.wash.time_to_live>long.duration)
-local end_tick=long.start+12+long.duration
+assert(long.to.x>=132 and long.to.x<=134 and long.duration==math.ceil(long.distance/.72)+32 and long.wash.time_to_live>long.duration)
+local end_tick=long.start+long.windup+long.duration
 local last_x=0
-for tick=91,end_tick-1 do
+for tick=16,end_tick-1 do
   march(tick)
   assert(r.flight==long and not r.nav)
   local body=long.layers.body
   if body then
     assert(body.animation_frame>=0 and body.animation_frame<32)
     assert(long.layers[1].animation_frame<64 and long.layers[-1].animation_frame>=0)
-    assert(body.target.x>=last_x and body.target.x<=long.to.x and body.target.x-last_x<.2)
+    assert(body.target.x>=last_x and body.target.x<=long.to.x and body.target.x-last_x<.73)
     last_x=body.target.x
   end
 end
@@ -314,7 +314,7 @@ local function obstacle(kind,x,y,owner,rock)
   local e={valid=true,type=kind,force=owner,destructible=true,health=400,
     bounding_box=box(x-.4,y-.4,x+.4,y+.4),prototype={count_as_rock_for_filtered_deconstruction=rock}}
   e.damage=function(amount,side,damage_type,source)
-    assert(side==force and source==r.entity and damage_type=="physical")
+    assert(#sounds==0 and side==force and source==r.entity and damage_type=="physical")
     e.health=e.health-amount
     if e.health<=0 then e.valid=false end
   end
@@ -329,9 +329,8 @@ local rock=obstacle("simple-entity",2,0,neutral,true)
 local sideTree=obstacle("tree",1,.91,neutral)
 local ally=obstacle("tree",3,0,force)
 local prop=obstacle("simple-entity",4,0,neutral,false)
-for tick=0,45 do march(tick) end
-assert(not tree.valid and not rock.valid and #sounds==0)
-for tick=46,120 do march(tick) end
+march(0)
+assert(not tree.valid and not rock.valid and #sounds==1)
 assert(ally.health==400 and sideTree.health==400 and prop.health==400 and r.flight)
 print("通过：先碾碎挡路中立树石，保留侧面、友军和装饰物，之后才起飞越过实体障碍")
 
@@ -377,7 +376,7 @@ surface.can_place_entity=function(q)
   if q.position.x==original.x and q.position.y==original.y then return false end
   return available(q)
 end
-for tick=61,course.start+12+course.duration do flight.step(tick) end
+for tick=61,course.start+course.windup+course.duration do flight.step(tick) end
 surface.can_place_entity=available
 assert(course.turn and r.entity.transfers==1 and r.entity.position==course.to)
 assert(course.to.x~=original.x or course.to.y~=original.y)

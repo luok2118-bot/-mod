@@ -124,8 +124,18 @@ local function describe(squad, e, tick)
   progress.hp,progress.seen,progress.rear = e.health,tick,rear
   -- 可达性：没有成员能打到它，且最近成员前方被墙、水面或建筑挡住时，提前放弃。
   if not hit and not locked and not in_range and nearest_robot then
-    local block = ground.barrier(nearest_robot.entity, e.position)
+    -- 首次看见对岸守军时，若全组都够不着且去虫巢也要越过同一道障碍，
+    -- 继续越障。已有交战、射程内、近身或受击均不走此分支，每次观察重新判断。
+    local beyond=not battle and closest>12 and sectors.assault(squad.zone)
+      and squad.target and squad.target.valid and squad.target.type=="unit-spawner"
+      and not (nearest_robot.nav and nearest_robot.nav.attack)
+    local block=ground.barrier(nearest_robot.entity,e.position,nil,beyond and SIGHT or 4.5)
     if block and not block.clear then
+      if beyond then
+        local front=ground.barrier(nearest_robot.entity,squad.target.position,nil,SIGHT)
+        if front and front.kind==block.kind and front.object==block.object and math.abs(front.entry-block.entry)<4
+          and front.dx*block.dx+front.dy*block.dy>.8 then return end
+      end
       progress.blocked = progress.blocked or tick
     else
       progress.blocked = nil
@@ -207,6 +217,7 @@ local function issue(robot,order,tick)
   robot.intercept,robot.yielded=order.intercept,nil
   if dist(robot.entity.position,order.target.position)>balance[robot.type].range then
     rescue.breach(robot,order.target.position,tick)
+    if not (robot.entity.valid and order.target.valid) then return end
   end
   mobility.engage(robot,order.target,tick,order.role)
 end

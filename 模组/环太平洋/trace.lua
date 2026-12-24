@@ -36,7 +36,7 @@ local function snapshot(job, tick)
       local ai = e.commandable
       local cmd = ai and ai.command
       local w=r.watch or {}
-      local state = r.clearing and "clear" or r.flight and "flight" or slots[id] and slots[id].waiting and "wait"
+      local state = r.flight and "flight" or tick<(r.ram_at or 0) and "clear" or slots[id] and slots[id].waiting and "wait"
         or slots[id] and slots[id].yielding and "yield" or nav.attack and "fire"
         or nav.station and "follow" or nav.planning and "queued" or nav.request and "request" or nav.retry and "retry"
         or nav.shared and (f.corridor and "corridor" or "shared")

@@ -12,7 +12,7 @@ local function reset()
   storage = {robots={}, moving={}, paths={}}
   tight, tick, bugs = false, 0, {}
   surface = {entity_prototype_collides=function() return tight end,find_entities_filtered=function() return bugs end}
-  target = {position={x=300,y=0},valid=true,type="unit-spawner",health=200,unit_number=100,force=enemy,surface=surface}
+  target = {position={x=1500,y=0},valid=true,type="unit-spawner",health=200,unit_number=100,force=enemy,surface=surface}
   team={target=target,members={},zone={mode=5,revision=1},revision=1}
   for id=1,10 do
     local model=id<=4 and "gpt" or id<=7 and "claude" or "deepseek"
@@ -76,12 +76,12 @@ run(950)
 assert(team.formation.width==0)
 for i,slot in ipairs(team.formation.slots) do
   local p=storage.robots[slot.key].entity.position
-  assert(math.abs(p.y-lead.position.y)<.8 and math.abs(lead.position.x-p.x-(i-1)*2.1)<1.6)
+  assert(math.abs(p.y-lead.position.y)<.8 and math.abs(lead.position.x-p.x-((slot.rank or i)-1)*2.1)<1.6)
 end
 tight=false
 local lastSlot=team.formation.slots[10]
 local gateEnd=team.formation.step
-run(180)
+repeat run(15) until team.formation.width==1 or team.formation.step-gateEnd>=18.9
 assert(team.formation.width==1 and team.formation.step-gateEnd<18.9 and lastSlot.width==0,
   "前导离开窄路时队尾不应提前展开")
 run(770)
@@ -160,7 +160,7 @@ assert(not head.engaged and tail.engaged and #team.formation.slots==9)
 assert(tail.nav.target==rearBug and head.nav.target==target)
 print("通过：9+1 分线作战，后卫遇袭不回拉主力，同帧双向反击，一侧肃清立即续行")
 
--- 让每种底盘分别落后 60 格，验证追赶、独立攻巢及回归。模拟器按真实速度积分。
+-- 让每种底盘分别落后 120 格，验证追赶、独立攻巢及回归。模拟器按真实速度积分。
 for _,id in ipairs({4,7,10}) do
   reset()
   target.position.x=1000
@@ -169,14 +169,14 @@ for _,id in ipairs({4,7,10}) do
   local guide=storage.robots[team.formation.guide]
   local pace=guide.nav.pace
   local initial=straggler.entity.position
-  straggler.entity.position={x=initial.x-60,y=initial.y}
+  straggler.entity.position={x=initial.x-120,y=initial.y}
   run(615)
   assert(straggler.solo and straggler.boost==.35 and straggler.nav.target==target)
   assert(not straggler.nav.station and guide.nav.pace==pace)
   local count=615
   while count<6000 and straggler.solo do run(15) count=count+15 end
   assert(count<6000 and not straggler.solo and straggler.nav.station)
-  print(("通过：%s 落后 60 格，主力未减速，独立突击后 %.2f 秒重回编队"):format(straggler.type,count/60))
+  print(("通过：%s 落后 120 格，主力未减速，独立突击后 %.2f 秒重回编队"):format(straggler.type,count/60))
 end
 reset()
 run(480)

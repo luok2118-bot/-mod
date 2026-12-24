@@ -103,7 +103,7 @@ local function assemble(squad, tick, replacement)
   end
   local guide = storage.robots[slots[1].key]
   local p = guide.entity.position
-  local f = {slots = slots, rows=rows_count, depth=depth_count, wings=wings, guide = slots[1].key, speed = slow*.9, target = target, width = 1,
+  local f = {slots = slots, rows=rows_count, depth=depth_count, wings=wings, guide = slots[1].key, speed = slow*.98, target = target, width = 1,
     fx = fx, fy = fy, trail = {{x = p.x, y = p.y, fx = fx, fy = fy, s = 0, width = 1}},
     probe = tick, extent = 0, step = 0, anchor = p, moved = tick, advance = tick}
   for _, slot in ipairs(slots) do f.extent = math.max(f.extent, math.abs(slot.side)) end
@@ -128,11 +128,11 @@ local function record(f, guide, tick,view)
     local left=offset(p,f.fx,f.fy,4,-spacing)
     local right=offset(p,f.fx,f.fy,4,spacing)
     if ground.blocked(unit,left,view) and ground.blocked(unit,right,view) then
-      f.narrow_until=tick+90
+      f.narrow_until=tick+45
     end
   end
   if tick < (f.narrow_until or 0) then f.width = math.max(0, f.width-.34)
-  else f.width = math.min(1, f.width+.18) end
+  else f.width = math.min(1, f.width+.26) end
   if d > 0.3 then
     f.step = f.step+d
     trail[#trail+1] = {x = p.x, y = p.y, s = f.step, fx = f.fx, fy = f.fy, width = f.width}
@@ -182,7 +182,7 @@ local function column(f)
   f.column = true
 end
 
-local function station(f, slot, index, pos, robot,view)
+local function station(f, slot, index, pos, robot,view,straight)
   -- 长队尾部出弯前保持纵列，不能提前向墙另一侧展开。
   local file_back = f.rows and slot.back or ((slot.rank or index)-1)*2.1
   local width = math.min(f.width, sample(f, slot.back).width, sample(f, file_back).width)
@@ -190,7 +190,7 @@ local function station(f, slot, index, pos, robot,view)
   slot.width = width
   local base = sample(f,back)
   local along = (base.x-pos.x)*base.fx + (base.y-pos.y)*base.fy
-  local look=f.rows and 6.5 or 4.5
+  local look=straight and width==1 and 19 or (f.rows and 6.5 or 4.5)
   local aim = sample(f, math.max(back-look, -look*width))
   local side = slot.side*width
   local goal = offset(aim,aim.fx,aim.fy,0,side)
@@ -425,12 +425,12 @@ function formation.march(squad, tick)
   local guide = storage.robots[f.guide]
   local pos = guide.entity.position
   local front = length(pos.x-target.position.x,pos.y-target.position.y)
-  local view=#f.slots>1 and ground.view(guide.entity,pos,f.depth and 26 or 14) or nil
+  local view=frontage.view(f,guide.entity)
   if front <= 32 then f.assault = true end
   local limit=frontage.prepare(f,squad,distances,closest,tick)
   local records,wave=frontage.observe(f,view)
   if front<=48 and not f.staging then positions.deploy(squad,f,tick,view) end
-  local near, late, airborne, guiding_gate = false, 0, 0, false
+  local near, airborne, guiding_gate = false, 0, false
   if not f.assault and #f.slots > 1 then
     if length(pos.x-f.anchor.x,pos.y-f.anchor.y) >= 1.5 then f.moved, f.anchor = tick, pos end
     -- 窄路死锁先为整队重规划共享路线，仍无进展再拆成子队，最后由最先通过者领行。
@@ -471,6 +471,8 @@ function formation.march(squad, tick)
   f.waiting = 0
   for i, slot in ipairs(f.slots) do
     local robot = storage.robots[slot.key]
+    -- 前一台撞击产生的同步事件可能移除了本轮尚未处理的成员。
+    if not (robot and robot.entity.valid) then squad.formation=nil return near,remaining,closest end
     local p = robot.entity.position
     local d = length(p.x-target.position.x,p.y-target.position.y)
     if robot.braced or d <= 32 then near = true end
@@ -478,11 +480,16 @@ function formation.march(squad, tick)
     local detour = nav and nav.target==target and (nav.request or nav.planning or nav.waypoints)
     local direct = f.assault or f.reform_at or d<=32 or (i>1 and detour)
     local team = f.team_of and f.team_of[slot.key]
-    local gate,holding=frontage.approach(f,slot,robot,d,view)
-    if not (gate or holding) then gate=positions.gate(f,robot,d,view) end
+    local obs=records and records[slot.key]
+    local runway=frontage.runup(f,obs,robot,d,i==1)
+    local gate=runway or frontage.approach(f,slot,robot,d,view) or positions.gate(f,robot,d,view)
     if gate then direct=true end
     local goal,lag,forward,lateral
-    if not direct and not holding and i>1 then goal,lag,forward,lateral=station(f,slot,i,p,robot,view) end
+    local straight=f.depth and f.width==1 and d>65 and not (obs and obs.block or f.corridor)
+    if not direct and i>1 then
+      goal,lag,forward,lateral=station(f,slot,i,p,robot,view,straight)
+      straight=straight and slot.width==1 and forward>6
+    end
     -- 有实际队位时以队位误差为准，分流期间以中位距离为准。单独突击后不再等队形。
     local deficit = lag or d-remaining
     if combat_front then deficit=math.max(deficit,d-combat_front) end
@@ -492,30 +499,27 @@ function formation.march(squad, tick)
     elseif deficit<6 and (#distances>1 or d<=32) then
       robot.isolated,robot.solo=nil,nil
     end
-    if f.staging then deficit=math.max(deficit,d-closest-slot.back) end
-    if robot.solo then goal,direct,gate,holding=nil,true,nil,nil end
-    robot.boost = math.min(.35,math.max(0,(deficit-5)*.02))
+    if limit then deficit=math.max(deficit,d-closest-slot.back) end
+    if robot.solo then goal,direct,gate=nil,true,nil end
+    robot.boost = math.min(.35,math.max(0,(deficit-3)*.035))
     if robot.boost>0 and goal and lag>10 then
       -- 预判领队在追赶期间的位置。队列收窄时仍沿实走轨迹跟随。
       goal=offset(goal,f.fx,f.fy,math.min(6,lag*.2)*slot.width,0)
     end
-    local wait = holding or goal and lateral<2.4 and (forward<.7 or (slot.waiting and forward<2))
-    local obs=records and records[slot.key]
+    local wait = goal and lateral<2.4 and (forward<.7 or (slot.waiting and forward<2))
     local detached=rescue.check(robot,squad,tick,wait,view,obs,slot)
+    if not (robot.entity.valid and target.valid) then squad.formation=nil return near,remaining,closest end
     local cap=frontage.pace(d,limit)
     slot.waiting,slot.yielding = nil,nil
-    local pace = math.max(.22, math.min(1, (f.speed + (lag or 0)*.009)/(robot.cruise or 1)))
+    local pace = math.max(.22, math.min(1, (f.speed + (lag or 0)*.0045)/(robot.cruise or 1)))
     if f.rows then pace=math.min(cap,pace) end
     if robot.flight or robot.crossing then
       airborne=airborne+1
-    elseif robot.clearing or robot.stranded then
-      -- 清障与阵亡结算期间保留当前动作。
-    elseif holding and not detached then
-      slot.waiting=true
-      if i==1 then guiding_gate=true end
-      mobility.stop(robot)
+    elseif robot.stranded then
+      -- 等待阵亡结算。
     elseif gate and not detached then
-      if mobility.follow(robot,target,gate,tick,cap) then
+      local rate=runway and math.min(cap,f.speed/robot.cruise) or cap
+      if mobility.follow(robot,target,gate,tick,rate,false,nil,runway and not obs.block) then
         if i==1 then guiding_gate=true end
       else
         mobility.pursue(robot,target,tick)
@@ -540,13 +544,18 @@ function formation.march(squad, tick)
       slot.waiting = true
       mobility.stop(robot)
     elseif goal then
-      if lag > 5 then late = late+1 end
       local yielding,side
-      goal,pace,yielding,side=traffic.route(schedule,robot,goal,pace,slot.width,view)
+      if straight then
+        -- 开阔地按各自队位平行推进，交叉和瓶颈才需要逐条比对让路时隙。
+        robot.yielded=nil
+        traffic.lead(schedule,robot,goal,pace)
+      else
+        goal,pace,yielding,side=traffic.route(schedule,robot,goal,pace,slot.width,view)
+      end
       if yielding then
         slot.yielding=true
         mobility.stop(robot)
-      elseif not mobility.follow(robot,target,goal,tick,pace,false,side) then
+      elseif not mobility.follow(robot,target,goal,tick,pace,false,side,straight) then
         if not f.assault and d > 32 and f.route and f.route_target == target
           and mobility.shared(robot,target,f.route,tick,pace) then
           -- 队位跟随失败时先沿前导已验证的共享路线绕行。
@@ -557,10 +566,8 @@ function formation.march(squad, tick)
     end
   end
   if not guiding_gate and not f.assault and not f.reform_at and not recovering(guide)
-    and not guide.clearing and not guide.stranded and not guide.solo then
+    and not guide.stranded and not guide.solo then
     local pace = #f.slots == 1 and 1 or f.speed/(guide.cruise or 1)
-    -- 第一台掉队不降速，多台同时遇阻时连续减速，最多让出四分之一的速度。
-    pace=pace*(1-math.min(.25,math.max(0,late-1)*.5/#f.slots))
     pace=math.min(pace,frontage.pace(front,limit))
     if not (f.corridor and f.route and mobility.shared(guide,target,f.route,tick,pace)) then
       mobility.pursue(guide,target,tick,pace)

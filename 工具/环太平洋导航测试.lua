@@ -295,7 +295,7 @@ clear()
 local leader=unit(1,p(0),"gpt")
 local mission=nest(80)
 local group={members={[1]=true},leader=leader.entity,target=mission}
-wall(8,-4,10,4)
+wall(11,-4,13,4)
 formation.march(group,0)
 assert(group.formation.corridor and leader.nav.shared and leader.nav.waypoints)
 verify(leader.nav.waypoints,p(0))

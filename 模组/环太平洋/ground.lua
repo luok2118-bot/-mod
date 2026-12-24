@@ -77,12 +77,12 @@ end
 
 local moving={unit=true,["spider-unit"]=true,character=true,car=true,["spider-vehicle"]=true,
   locomotive=true,["cargo-wagon"]=true,["fluid-wagon"]=true,["artillery-wagon"]=true}
-local function natural(e)
-  return e.force.name=="neutral" and e.destructible and e.health and e.health>0 and
+function ground.breakable(e)
+  return e and e.valid and e.force.name=="neutral" and e.destructible and e.health and e.health>0 and
     (e.type=="tree" or (e.type=="simple-entity" and e.prototype.count_as_rock_for_filtered_deconstruction))
 end
 
--- 同一轮行军共用一份只读静态地形。移动单位交给避碰处理，不能把自己人当作窄路。
+-- 同一轮行军共用一份静态地形。移动单位交给避碰处理，不能把自己人当作窄路。
 -- 窗口只保存在本次调用栈内，下一轮重新观测。边缘外仍按原有掩码查询。
 local function fixed(e,unit)
   return e.valid and e~=unit and not moving[e.type] and not (e.type=="gate" and e.force==unit.force)
@@ -111,7 +111,61 @@ function ground.view(unit,p,r)
       v.detailed=true
     end
   end
+  -- 对密林或由许多小墙段组成的厂区按 8 格分桶，查询只检查相交的格子。
+  -- 每个桶引用同一个碰撞框，失效后不会留下可用的副本。
+  v.empty=not next(v.rows) and #v.boxes==0
+  if #v.boxes>=24 then
+    v.bins,v.serial={},0
+    for _,a in ipairs(v.boxes) do
+      for y=floor(max(a[2],p.y-r)/8),floor(math.min(a[4],p.y+r)/8) do
+        local row=v.bins[y] or {}
+        v.bins[y]=row
+        for x=floor(max(a[1],p.x-r)/8),floor(math.min(a[3],p.x+r)/8) do
+          local bucket=row[x] or {}
+          row[x]=bucket
+          bucket[#bucket+1]=a
+        end
+      end
+    end
+  end
   return v
+end
+
+local function intersects(a,l,t,r,b)
+  return l<a[3] and r>a[1] and t<a[4] and b>a[2] and a[5].valid
+end
+
+local function obstacles(v,l,t,r,b,visit)
+  if not v.bins then
+    for _,a in ipairs(v.boxes) do
+      if intersects(a,l,t,r,b) then
+        if not visit then return true end
+        visit(a[1],a[2],a[3],a[4],a[5])
+      end
+    end
+    return false
+  end
+  v.serial=v.serial+1
+  for y=floor(t/8),floor(b/8) do
+    local row=v.bins[y]
+    if row then
+      for x=floor(l/8),floor(r/8) do
+        local bucket=row[x]
+        if bucket then
+          for _,a in ipairs(bucket) do
+            if a[6]~=v.serial then
+              a[6]=v.serial
+              if intersects(a,l,t,r,b) then
+                if not visit then return true end
+                visit(a[1],a[2],a[3],a[4],a[5])
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  return false
 end
 
 local function covers(v,l,t,r,b)
@@ -120,16 +174,14 @@ end
 
 -- 矩形足底静态校验。只用于队形和落地预选，触地还有实体碰撞与引擎放置检查。
 local function solid(v,l,t,r,b)
+  if v.empty then return false end
   for y=floor(t),math.ceil(b)-1 do
     local row=v.rows[y]
     if row then
       for x=floor(l),math.ceil(r)-1 do if row[x] then return true end end
     end
   end
-  for _,a in ipairs(v.boxes) do
-    if l<a[3] and r>a[1] and t<a[4] and b>a[2] and a[5].valid then return true end
-  end
-  return false
+  return obstacles(v,l,t,r,b)
 end
 function ground.blocked(unit,p,v)
   if v then
@@ -158,13 +210,14 @@ function ground.barrier(unit,goal,from,horizon,view)
     local ay,by=interval(p.y,y,t-h,b+h)
     local a,z=math.max(ax,ay,0),math.min(bx,by,d)
     if a>=z or a>look or (first and a>first.entry) then return end
-    local clear=entity and natural(entity)
+    local clear=ground.breakable(entity)
     if first and a==first.entry and not clear then return end
     first={entry=a,exit=z,dx=x,dy=y,range=d,kind=entity and entity.type or "tile",
       object=entity,clear=clear and entity or nil}
   end
   local l,t,r,b=area[1][1],area[1][2],area[2][1],area[2][2]
   if covers(view,l,t,r,b) then
+    if view.empty then return end
     for ty=floor(t),math.ceil(b)-1 do
       local row=view.rows[ty]
       if row then
@@ -173,9 +226,7 @@ function ground.barrier(unit,goal,from,horizon,view)
         end
       end
     end
-    for _,a in ipairs(view.boxes) do
-      if l<a[3] and r>a[1] and t<a[4] and b>a[2] and a[5].valid then check(a[1],a[2],a[3],a[4],a[5]) end
-    end
+    obstacles(view,l,t,r,b,check)
     return first
   end
   for _,tile in pairs(s.find_tiles_filtered{area=area,collision_mask=mask}) do
@@ -200,8 +251,9 @@ function ground.recheck(unit,p,view)
   if not covers(view,x-9,y-9,x+9,y+9) then view=ground.view(unit,p,10) end
   local b=unit.prototype.collision_box.right_bottom
   local l,t,r,z=x-b.x,y-b.y,x+b.x,y+b.y
-  if view and not view.detailed and not solid(view,l-1,t-1,r+1,z+1) and
-    (not solid(view,l,t,r+8,z) or not solid(view,l,t,r,z+8)
+  -- 分别验证十字形的横向和纵向净空，斜岸的角落无需进入连通分量搜索。
+  if view and not view.detailed and not solid(view,l-1,t,r+1,z) and not solid(view,l,t-1,r,z+1)
+    and (not solid(view,l,t,r+8,z) or not solid(view,l,t,r,z+8)
       or not solid(view,l-8,t,r,z) or not solid(view,l,t-8,r,z)) then return true end
   if view then
     if solid(view,l,t,r,z) then return false end
@@ -228,11 +280,18 @@ function ground.landing(unit,goal,reserved,last,state,block,view,wave)
     or (state.goal.x-goal.x)^2+(state.goal.y-goal.y)^2>.01 then
     state={from=p,goal=goal,cursor=math.max(3,math.ceil(block.exit+1))}
   end
-  for _=1,48 do
+  local cx,cy
+  for _=1,128 do
     local d=state.cursor
     if d>=block.range or (state.open and d>state.open+5) then return end
     local q={x=p.x+d*block.dx,y=p.y+d*block.dy}
-    if s.is_chunk_generated and not s.is_chunk_generated({x=floor(q.x/32),y=floor(q.y/32)}) then return end
+    if s.is_chunk_generated then
+      local x,y=floor(q.x/32),floor(q.y/32)
+      if x~=cx or y~=cy then
+        if not s.is_chunk_generated({x=x,y=y}) then return end
+        cx,cy=x,y
+      end
+    end
     local shore=wave and wave.shore or view
     if not ground.blocked(unit,q,shore) then
       -- 长航段在远岸另取一次本轮快照，避免每台机甲都重复读整片水面。
@@ -302,7 +361,8 @@ function ground.berth(unit,base,goal,taken,block,wave,slot)
   wave.bank=wave.bank or forward
   local first=math.ceil((forward-wave.bank-.15)/pitch)
   local lane=floor(lateral/pitch+.5)
-  local depth=math.min(4,wave.rows-slot.row)
+  local ranks=math.max(5,math.min(12,wave.rows+1))
+  local depth=math.min(ranks-1,wave.rows-slot.row)
   local start=unit.position
   local function attempt(side,back)
     local z=wave.bank+(first+back)*pitch
@@ -310,14 +370,18 @@ function ground.berth(unit,base,goal,taken,block,wave,slot)
     if taken(q) or (q.x-goal.x)^2+(q.y-goal.y)^2>=(start.x-goal.x)^2+(start.y-goal.y)^2
       or (q.x-start.x)^2+(q.y-start.y)^2>=block.range^2 then return end
     if unit.surface.is_chunk_generated and not unit.surface.is_chunk_generated({x=floor(q.x/32),y=floor(q.y/32)}) then return end
-    local crossed=ground.barrier(unit,q,nil,24,wave.view)
-    if crossed and not crossed.clear and crossed.kind==block.kind and crossed.object==block.object
-      and not ground.barrier(unit,q,base,24,wave.view) and ground.recheck(unit,q,wave.shore or wave.view) then return q end
+    local crossed=ground.barrier(unit,q,nil,wave.horizon,wave.view)
+    -- 斜墙常由很多段独立实体拼成。允许横移后跨过相邻墙段，落点与
+    -- 本机探明的第一处对岸之间必须整段可通行，不能越过第二道障碍。
+    if crossed and not crossed.clear and crossed.kind==block.kind
+      and (crossed.exit+1)^2<=(q.x-start.x)^2+(q.y-start.y)^2
+      and not ground.barrier(unit,q,base,math.huge,wave.shore or wave.view)
+      and ground.recheck(unit,q,wave.shore or wave.view) then return q end
   end
-  for i=0,10 do
+  for i=0,math.max(10,math.ceil(wave.size/ranks)+3) do
     local col=lane+math.ceil(i/2)*(i%2==0 and 1 or -1)
-    for j=0,4 do
-      local q=attempt(col,(depth+j)%5)
+    for j=0,ranks-1 do
+      local q=attempt(col,(depth+j)%ranks)
       if q then return q end
     end
   end

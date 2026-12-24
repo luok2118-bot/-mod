@@ -29,41 +29,67 @@ function frontage.pack(slots)
   return rows
 end
 
--- 一批准备越过同一道障碍。每台独立实测射线，不给通路畅通的机甲起飞资格。
--- 只在前排已经临近障碍、至少三台的阻挡面吻合时，才把探测距离扩展到后排。
+-- 观测窗口向目标平移，覆盖前方探测线和两侧队位，避免每台单独重复搜地。
+local function reach(f)
+  return min(48,max(32,(f.depth or 1)*3+18))
+end
+
+function frontage.view(f,pilot)
+  if #f.slots<2 then return end
+  local p,goal=pilot.position,f.target.position
+  local length=dist(p,goal)
+  local advance=min(10,length*.5)
+  local t=advance/max(.1,length)
+  local center={x=p.x+(goal.x-p.x)*t,y=p.y+(goal.y-p.y)*t}
+  return ground.view(pilot,center,max(24,reach(f)-advance+3,f.extent+advance+5))
+end
+
+-- 沿整队的进攻方向同时看各机脚下的通道。斜岸、错列厂房、分段城墙
+-- 往往没有共同平面，只要先头已经抵达，就让各自确实受阻的成员同时跨越。
 function frontage.observe(f,view)
-  if not (f.depth and view) then return end
+  if not view then return end
   local pilot=storage.robots[f.guide].entity
   local a,goal=pilot.position,f.target.position
   local length=max(.1,dist(a,goal))
   local fx,fy=(goal.x-a.x)/length,(goal.y-a.y)/length
-  local records,first={},nil
+  local horizon=reach(f)
+  local records,n,near={},0,false
   for _,slot in ipairs(f.slots) do
     local r=storage.robots[slot.key]
     if not (r.engaged or r.braced or r.flight or r.nav and r.nav.attack) then
-      local b=ground.barrier(r.entity,goal,nil,22,view)
+      local b=ground.barrier(r.entity,goal,nil,horizon,view)
       records[slot.key]={block=b}
       if b and not b.clear then
-        local p=r.entity.position
-        b.plane=(p.x-a.x+b.entry*b.dx)*fx+(p.y-a.y+b.entry*b.dy)*fy
-        if b.entry<=6 and (not first or b.entry<first.entry) then first=b end
-      end
-    end
-  end
-  local n=0
-  if first then
-    for _,v in pairs(records) do
-      local b=v.block
-      if b and b.plane and (abs(b.plane-first.plane)<4 or b.object and b.object==first.object) then
-        v.join=true
         n=n+1
+        if b.entry<=9 or r.crossing then near=true end
       end
     end
   end
-  if n<3 then return records end
-  local wave={origin=a,fx=fx,fy=fy,rows=f.depth,view=view,count=0}
-  for _,v in pairs(records) do if v.join then v.wave=wave end end
+  if not near or n<2 then return records end
+  local wave={origin=a,fx=fx,fy=fy,rows=f.depth or f.slots[#f.slots].row,
+    view=view,horizon=horizon,size=n}
+  for _,v in pairs(records) do if v.block and not v.block.clear then v.wave=wave end end
   return records,wave
+end
+
+-- 只让引擎计算到达障碍近侧的这一小段路，避免提前围着长墙、湖岸绕行。
+-- 开阔地的领队也只提交已探测的直线段。进攻目标始终留在原小队。
+function frontage.runup(f,obs,r,d,lead)
+  if not obs or f.assault or f.reform_at or f.corridor or r.solo or r.flight or r.braced
+    or r.nav and (r.nav.attack or r.nav.waypoints or r.nav.planning or r.nav.request or r.nav.retry)
+    or d<=35 then return end
+  local p=r.entity.position
+  local block=obs.block
+  if block then
+    if block.entry<=3.5 or obs.wave or block.object and not block.object.valid then return end
+    local step=block.entry-1
+    return {x=p.x+step*block.dx,y=p.y+step*block.dy}
+  end
+  if lead and f.depth and d>86 then
+    local t=(reach(f)-2)/d
+    local q=f.target.position
+    return {x=p.x+(q.x-p.x)*t,y=p.y+(q.y-p.y)*t}
+  end
 end
 
 -- 一侧有墙就将队位向可通行侧平移。只有脚下这一排需要收窄，其余排继续保持正面。
@@ -101,30 +127,21 @@ function frontage.station(f,slot,aim,r,view)
   return at(0)
 end
 
--- 以八成成员的进度约束先头部队。少数卡住或在空中的机甲不会让全队停下。
--- 进入警戒距离以前收紧纵深，一旦接敌立即解除限速，任何攻击都不受整队干预。
+-- 只压缩过大的纵深。后排边跑边补位，先头始终前进，交火立即解除队形限速。
 function frontage.prepare(f,squad,distances,closest,tick)
-  if not f.depth or f.width<.9 or f.assault or squad.battle or squad.supporting or closest<=33 then
-    f.staging=nil
-    return
-  end
+  local since=f.staging
+  f.staging,f.bulk=nil,nil
+  if not f.depth or f.width<.9 or f.assault or squad.battle or squad.supporting or closest<=33 then return end
   local bulk=distances[ceil(#distances*.8)]
   f.bulk=bulk
-  local stretched=bulk-closest>max(11,2.55*f.depth+1)
-  if closest<80 and stretched and not f.launched then
-    f.staging=f.staging or tick
-    if tick-f.staging>=900 then f.staging,f.launched=nil,true end
-  elseif f.staging and bulk-closest<max(8,2.55*f.depth) then
-    f.staging,f.launched=nil,true
-  end
-  -- 超时只取消停步集结。仍然脱节时保留前排缓行，进入交火后立即解除。
-  if not stretched and not f.staging then return end
+  if bulk-closest<=max(11,2.55*f.depth+1) then return end
+  if closest<80 then f.staging=since or tick end
   return bulk-max(8,2.55*f.depth)
 end
 
 function frontage.pace(d,limit)
   if not limit or d>=limit then return 1 end
-  return max(.2,1-(limit-d)*.10)
+  return max(.36,1-(limit-d)*.045)
 end
 
 -- 在巢前预先横向展开。落后者向前冲，先到者在交火前留出合围时间。
@@ -132,7 +149,7 @@ function frontage.approach(f,slot,r,d,view)
   if not (f.rows or f.staging) or f.assault or r.solo or r.flight or r.braced or d>86 or d<=35
     or r.nav and (r.nav.attack or r.nav.planning or r.nav.request or r.nav.waypoints) then return end
   if f.target.type~="unit-spawner" then return end
-  if slot.row==1 and slot.side==0 then return nil,f.staging and d<=42 end
+  if slot.row==1 and slot.side==0 then return end
   local center=f.target.position
   if not f.axis then
     local p=storage.robots[f.guide].entity.position
@@ -141,8 +158,7 @@ function frontage.approach(f,slot,r,d,view)
   end
   local x,y=f.axis.x,f.axis.y
   local side=slot.side*1.18
-  local radius=f.staging and 41+slot.back or 27+slot.back*.5
-  if d<=radius+1 and f.staging then return nil,true end
+  local radius=27+slot.back*.5
   if d<=radius+1 then return end
   local q={x=center.x-x*radius-y*side,y=center.y-y*radius+x*side}
   if dist(q,center)>=d or ground.blocked(r.entity,q,view)

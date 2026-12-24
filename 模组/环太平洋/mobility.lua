@@ -4,7 +4,8 @@ local balance = require("prototypes.balance")
 local upgrades = require("upgrades")
 local navigation = require("navigation")
 local ground = require("ground")
-local mobility = {}
+-- 保留底盘和开火移速。行军、避碰预测使用同一倍率。
+local mobility = {march_factor=4.2}
 local flags = {
   prefer_straight_paths = false, cache = false,
   allow_destroy_friendly_entities = false, allow_paths_through_own_entities = false,
@@ -157,9 +158,15 @@ function mobility.step(tick)
       -- 开火立即制动。离开射程后短暂保持，随后液压驱动逐渐恢复，防止在射程边缘抽动。
       robot.braced = tick < (robot.release_at or 0)
       local cap = robot.braced and (robot.type == "deepseek" and 0.14 or 0.22) or 1
-      robot.throttle = math.min(cap, (robot.throttle or 0.30) + 0.045)
-      if not (nav.attack or robot.engaged or robot.braced) and tick >= (robot.combat_until or 0) then
-        speed=speed*(1+(robot.boost or 0))
+      robot.throttle = math.min(cap, (robot.throttle or 0.30) + .10)
+      if not robot.braced then
+        if nav.attack or robot.engaged then
+          -- 接近射程时保留原生攻击命令，进入射程的第一帧就按武器类型制动。
+          speed=speed*2.25
+        else
+          speed=speed*mobility.march_factor
+          if tick >= (robot.combat_until or 0) then speed=speed*(1+(robot.boost or 0)) end
+        end
       end
       unit.speed = math.max(0.006, speed * math.min(robot.throttle, nav.pace))
     else
@@ -356,7 +363,7 @@ function mobility.breakaway(robot,target,points,tick)
 end
 
 -- 编队路点会移动，保留战略目标以便随时切入交战。路点小幅漂移不重发命令。
-function mobility.follow(robot, target, point, tick, pace, tactical, side)
+function mobility.follow(robot, target, point, tick, pace, tactical, side, straight)
   if mobility.locked(robot) then return false end
   local unit, nav = robot.entity, robot.nav
   if not tactical and tick < (robot.bypass_until or 0) then return false end
@@ -395,9 +402,15 @@ function mobility.follow(robot, target, point, tick, pace, tactical, side)
   -- 让路横移小于普通队位的重发阈值，车道改变时也要立即执行。
   local switch=nav.side~=side
   nav.side=side
+  -- 直线行军时复用前一段命令。横向换道、转弯和快抵达时立即换点。
   local threshold=robot.wide and not side and 4.4 or 2.4
+  if straight and nav.goal then
+    local x,y=point.x-p.x,point.y-p.y
+    local cross=(nav.goal.x-p.x)*y-(nav.goal.y-p.y)*x
+    if cross*cross<=2.25*(x*x+y*y) then threshold=12 end
+  end
   if not nav.goal or switch or distance(nav.goal,point) >= threshold or
-    (distance(p,nav.goal) < 1.25 and distance(nav.goal,point) > .6) then
+    (distance(p,nav.goal) < (straight and 6 or 1.25) and distance(nav.goal,point) > .6) then
     move(robot,nav,point,.5,tick)
   end
   return true

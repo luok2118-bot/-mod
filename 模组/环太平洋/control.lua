@@ -281,6 +281,7 @@ local function update_squad(key, squad, tick)
   end
   if squad.target then
     local near, remaining, closest = formation.march(squad, tick)
+    if target~=squad.target or not target.valid then return true end
     if sectors.assault(zone) then
       for id in pairs(squad.members) do
         local r=storage.robots[id]

@@ -1,6 +1,7 @@
 -- 在仓库根目录用 Lua 5.4 运行。仅测脚本和合成几何，时间不包含游戏的原生寻路与渲染。
 -- 用同一驱动对比旧版时，首个参数指定模组目录。旧版只报告指标。
-local old=arg and arg[1]
+local race_mode=arg and (arg[1]=="行军" or arg[2]=="行军")
+local old=arg and arg[1]~="行军" and arg[1]
 package.path=(old or "模组/环太平洋").."/?.lua;"..package.path
 defines={command={go_to_location=1,stop=2,attack=3},distraction={none=0},behavior_result={fail=1},
   build_check_type={script=1}}
@@ -26,7 +27,7 @@ local function wall(l,t,r,b)
   objects[#objects+1]={valid=true,type="wall",force=force,bounding_box=box(l,t,r,b)}
 end
 local function blocked(q)
-  for _,e in ipairs(objects) do if inside(q,e.bounding_box) then return true end end
+  for _,e in ipairs(objects) do if e.valid and inside(q,e.bounding_box) then return true end end
   if water and q.x+.5>water[1] and q.x-.5<water[2] then return true end
 end
 surface.entity_prototype_collides=function(_,q)
@@ -70,7 +71,7 @@ rendering={draw_animation=render,draw_light=render}
 local function reset(count,goal,model)
   game.tick=0
   storage={paths={},robots={},moving={},flights={},squads={}}
-  stats={scans=0,requests=0,orders=0,peak=0,total=0,flown=0,air=0,ground=0}
+  stats={waves=0,scans=0,requests=0,orders=0,peak=0,total=0,flown=0,air=0,ground=0}
   objects,bugs,units,withAllies,water={},{},storage.robots,false,nil
   target={unit_number=909,valid=true,health=2000,position=p(goal or 300),surface=surface,type="unit-spawner",force=enemy}
   squad={members={},target=target,zone={mode=5,revision=1},revision=1,progress_tick=0}
@@ -113,6 +114,9 @@ local function tick(t,freeze)
     local e=r.entity
     if r.flight then
       air=air+1
+      if r.flight.start==t and stats.wave~=t then
+        stats.wave,stats.waves=t,stats.waves+1
+      end
       if not r.lifted then
         r.lifted=r.flight.start
         stats.first=math.min(stats.first or r.lifted,r.lifted)
@@ -152,6 +156,82 @@ local function report(label,extra)
 end
 local function check(ok,msg) if not old then assert(ok,msg) end end
 
+-- 一旦树木死亡，除 valid 外访问任何字段都像游戏中的 LuaEntity 一样抛错。
+local function tree(l,t,r,b,kind)
+  local hits=0
+  local fields={valid=true,type=kind or "tree",force={name="neutral"},health=120,
+    destructible=true,prototype={count_as_rock_for_filtered_deconstruction=true},bounding_box=box(l,t,r,b)}
+  local e=setmetatable({},{__index=function(_,key)
+    if not fields.valid and key~="valid" then error("失效实体访问 "..key) end
+    return fields[key]
+  end})
+  fields.damage=function(amount,owner,damage,source)
+    assert(fields.valid and owner==force and damage=="physical" and source.valid)
+    hits=hits+1
+    fields.health=fields.health-amount
+    fields.valid=fields.health>0
+  end
+  objects[#objects+1]=e
+  return e,function() return hits end
+end
+
+-- 每台都要越过规定的距离，未到达者不能被平均用时掩盖。
+local function race(label,count,limit,waves,layout)
+  reset(count,320)
+  if layout then layout() end
+  local first,bulk,last,stops=nil,nil,nil,0
+  for t=0,12000 do
+    tick(t)
+    local n=0
+    for _,r in ipairs(units) do
+      if r.entity.position.x>=240 then n=n+1 end
+      if not r.flight and r.entity.commandable.command.type==defines.command.stop then stops=stops+1 end
+    end
+    if n>=1 and not first then first=t end
+    if n>=math.ceil(count*.9) and not bulk then bulk=t end
+    if n==count then last=t break end
+  end
+  local function time(t) return t and ("%.2f"):format(t/60) or "超时" end
+  report(label,("通过 240 格 首台 %s 秒 九成 %s 秒 末台 %s 秒 停步 %d 机帧 越障落地 %d 次 起飞批次 %d"):format(
+    time(first),time(bulk),time(last),stops,stats.ground,stats.waves))
+  check(last and last<=60*limit and last-first<=180,label.." 未在时限内全员通过")
+  check(stats.ground==count*waves and stats.waves==waves,label.." 不应逐批起飞或跳过无障碍路段")
+  check(stats.requests==0,label.." 不应申请额外路径")
+  if not layout then check(stops==0 and stats.orders<count*25,"空地不停车、不频繁重发") end
+end
+if race_mode then
+  race("30 台平地",30,27,0)
+  race("30 台连续墙",30,20,7,function()
+    for x=30,210,30 do wall(x,-60,x+2,60) end
+  end)
+  race("30 台斜岸",30,26,1,function()
+    for y=-22,22,2 do wall(70+y*.65,y,81+y*.65,y+2) end
+  end)
+  race("30 台宽水面",30,20,1,function() water={30,150} end)
+  race("100 台平地",100,30,0)
+  race("100 台横墙",100,30,1,function() wall(45,-50,48,50) end)
+  if not old then
+    race("30 台连续林带",30,30,0,function()
+      for x=35,210,35 do
+        for k=0,3 do tree(x+k,-40,x+k+.6,40,k%2==1 and "simple-entity" or "tree") end
+      end
+    end)
+  end
+  return
+end
+
+if not old then
+  reset(30)
+  -- 足够多的墙段使测试覆盖密集地形的分桶查询。
+  for y=-16,15 do wall(25,y,26,y+1) end
+  local plant,hits=tree(1,-8,1.5,8)
+  local rock,crush=tree(1.8,-8,2.1,8,"simple-entity")
+  tick(0)
+  assert(not plant.valid and hits()==1 and not rock.valid and crush()==1,"同队清除后同一帧应继续检查下一个障碍")
+  assert(stats.air==0)
+  print("通过：同帧共享树石失效后不再调用 API，清障不会借机起飞")
+end
+
 reset(30)
 -- 一侧厂房擦过外翼，中央有足够通行空间。
 wall(-10,7.2,130,11)
@@ -165,8 +245,8 @@ reset(30)
 wall(3,-50,5,50)
 for t=0,299 do tick(t) end
 report("横墙 5 秒",("起跳 %d 同时在空中最多 %d 落地 %d"):format(stats.flown,stats.air,stats.ground))
-check(stats.flown==30 and stats.air>=24 and stats.ground==30,"整队应同时翻越封路墙")
-check(stats.last-stats.first<=30,"起跳时间差超过半秒")
+check(stats.flown==30 and stats.air==30 and stats.ground==30,"整队应同时翻越封路墙")
+check(stats.last==0 and stats.first==0,"近墙未在第一轮同时起跳")
 
 reset(30,63)
 for i,r in ipairs(units) do r.entity.position=p(-(i-1)*2.1) end
@@ -213,6 +293,18 @@ check(supported and supported>=24,"接敌前必须收拢主力，既有长队不
 if old then return end
 
 reset(30)
+for y=-30,29 do wall(21,y,22,y+1) end
+tick(0)
+for _,r in ipairs(units) do
+  local order=r.entity.commandable.command
+  assert(order.destination and order.destination.x<20.5 and order.destination.x>r.entity.position.x,
+    "到墙前只提交通往近侧的路段")
+end
+for t=1,200 do tick(t) end
+assert(stats.ground==30 and stats.waves==1 and stats.requests==0)
+print("通过：分段长墙前无隔墙指令，全部成员一次越过")
+
+reset(30)
 water={4,29}
 withAllies=true
 local checked=false
@@ -234,18 +326,38 @@ assert(checked and stats.ground==30 and not next(storage.flights),"多列跨水�
 reset(30)
 wall(3,-50,5,50)
 for i=1,3 do units[i].combat_until=1000 end
-for t=0,45 do tick(t) end
-assert(stats.air==27 and not units[1].flight and not units[2].flight and not units[3].flight)
+for t=0,10 do tick(t) end
+assert(next(storage.flights) and stats.air==27 and not units[1].flight and not units[2].flight and not units[3].flight)
 local attacker={valid=true,unit_number=501,position=p(1),health=500,
   name="big-biter",type="unit",force=enemy,surface=surface}
 bugs={attacker}
-encounter.hit(squad,units[10],attacker,46,hostile)
+encounter.hit(squad,units[10],attacker,11,hostile)
 assert(not next(storage.flights) and units[10].nav.fight)
 for i,r in ipairs(units) do
-  encounter.hit(squad,r,attacker,46,hostile)
+  encounter.hit(squad,r,attacker,11,hostile)
   assert(not r.flight and r.nav.attack and r.nav.target==attacker)
 end
 print("通过：整队起飞排除最近受伤者，空中遇袭全组取消越障并保持攻击")
+
+reset(30,320,"deepseek")
+water={4,20}
+bugs[1]={valid=true,unit_number=8727,position=p(22),health=2000,
+  name="behemoth-biter",type="unit",force=enemy,surface=surface}
+tick(0)
+assert(stats.air==0 and squad.battle and units[1].nav.attack and units[1].braced,
+  "能开火的远程机甲应立即隔岸攻击")
+
+reset(30,320,"gpt")
+water={4,20}
+bugs[1]={valid=true,unit_number=8787,position=p(25),health=2000,
+  name="behemoth-biter",type="unit",force=enemy,surface=surface}
+for t=0,120 do
+  tick(t)
+  if t==0 then assert(stats.air==30,"隔水且全队射程外的守军不应导致隔岸空等") end
+end
+assert(stats.ground==30 and squad.battle,"应先越障，再在对岸交战")
+for _,r in ipairs(units) do assert(r.nav.attack and not r.flight and r.nav.target==bugs[1]) end
+print("通过：近战全员同帧过河，接敌后保持攻击")
 
 reset(30)
 units[29].entity.position=p(-80)

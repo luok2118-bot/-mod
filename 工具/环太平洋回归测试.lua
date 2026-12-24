@@ -506,7 +506,11 @@ tick(5865)
 assert(squad.target == near)
 squad.leader = nil
 tick(5880)
-assert(squad.leader.valid and storage.robots[squad.formation.guide].entity.commandable.command.destination == near.position)
+local restored=storage.robots[squad.formation.guide]
+local leg=restored.entity.commandable.command.destination
+assert(squad.leader.valid and restored.nav.target==near and restored.nav.goal==leg)
+assert(leg.x>-64 and leg.x<near.position.x and math.abs((leg.x+64)*32+(leg.y-32)*139)<.01,
+  "恢复领队后应沿原虫巢方向下发已探明的直线段")
 local orphan = next(squad.members)
 if orphan == key then orphan = next(squad.members, orphan) end
 squad.members[orphan], squad.members[key] = nil, nil

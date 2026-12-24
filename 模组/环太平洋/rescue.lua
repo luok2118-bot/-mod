@@ -31,56 +31,66 @@ local function begin(p,tick)
   return {origin=p,anchor=p,since=tick,moved=tick,rounds=0,next=tick,avoid={}}
 end
 
--- 近距离碾压只作用于扫掠走廊里的中立树石，不会向地面发射范围武器。
--- 队员在同一轮中清掉了前方障碍时，后续队员会重新检查实际碰撞。
-local function ram(robot,block,tick)
-  if not (block and block.clear and block.entry<=2.5) or tick<(robot.ram_at or 0) then return false end
+-- 一轮观测中其他成员可能已经撞毁同一个实体。失效的 LuaEntity 只允许访问 valid。
+-- 撞击会同步触发伤害和死亡事件，返回后连机甲自身也要重新检查。
+local function ram(robot,block,goal,tick,view,horizon)
   local unit=robot.entity
-  robot.ram_at=tick+15
-  block.clear.damage(240,unit.force,"physical",unit)
-  return true
+  if block and block.object and (not block.object.valid or block.clear and not ground.breakable(block.clear)) then
+    block=ground.barrier(unit,goal,nil,horizon,view)
+  end
+  if tick<(robot.ram_at or 0) then return block end
+  for _=1,4 do
+    if not (block and block.entry<=3.5 and unit.valid) then break end
+    local obstacle=block.clear
+    if not ground.breakable(obstacle) then break end
+    robot.ram_at=tick+5
+    obstacle.damage(math.max(480,obstacle.health*2),unit.force,"physical",unit)
+    if not unit.valid then return end
+    block=ground.barrier(unit,goal,nil,horizon,view)
+    if obstacle.valid then break end
+  end
+  return block
 end
 
--- 追击中可直接压开拦路树石，保留战斗指令和武器装填。
+-- 追击时仅清除脚下中立树石，不改变武器命令。
 function rescue.breach(robot,goal,tick)
   if not robot.braced and tick>=(robot.ram_at or 0) then
-    ram(robot,ground.barrier(robot.entity,goal),tick)
+    ram(robot,ground.barrier(robot.entity,goal),goal,tick)
   end
 end
 
 local function crossing(robot,squad,tick,w,view,obs,slot)
   local unit,nav=robot.entity,robot.nav
   local goal=squad.target.position
-  local block,wave
-  if obs then
-    block,wave=obs.block,obs.wave
-    if block and block.entry>4.5 and not wave then block=nil end
-  else block=ground.barrier(unit,goal,nil,nil,view) end
-  if nav and nav.goal and d2(nav.goal,goal)>.25 and (not block or not block.clear) then
-    local route=ground.barrier(unit,nav.goal,nil,nil,view)
-    if route and route.clear and route.entry<=2.5 then block=route end
+  local wave=obs and obs.wave
+  local horizon=wave and wave.horizon or robot.crossing and robot.crossing.horizon or 8
+  local block
+  if obs then block=obs.block else block=ground.barrier(unit,goal,nil,horizon,view) end
+  block=ram(robot,block,goal,tick,view,horizon)
+  if not unit.valid then return true end
+  if block and block.entry>horizon then block=nil end
+  if nav and nav.goal and d2(nav.goal,goal)>.25 and tick>=(robot.ram_at or 0) then
+    local route=ground.barrier(unit,nav.goal,nil,3.5,view)
+    if route and route.clear then
+      ram(robot,route,nav.goal,tick,view,3.5)
+      if not unit.valid then return true end
+    end
   end
   robot.obstacle=block and block.kind
   if not block or block.clear then
     w.obstructed,robot.crossing=nil,nil
-    if ram(robot,block,tick) then
-      mobility.stop(robot)
-      robot.clearing=true
-      return true
-    end
     return false
   end
   w.obstructed=w.obstructed or tick
-  if tick-w.obstructed<(wave and 15 or 60) or tick<(robot.obstacle_at or 0) then return false end
-  -- 已经沿有效路径绕出的机甲不用返身起飞。近距离撞墙或反复失败才接管路点。
+  if tick<(robot.obstacle_at or 0) then return false end
+  -- 只有正在走通的独立绕行路线继续沿用。已经确认的障碍无需原地计时。
   if not wave and nav and nav.waypoints and not w.detached and tick-w.moved<120 then return false end
   if flight.try(robot,squad,tick,goal,block,wave,slot,view) then return true end
   if robot.crossing then
-    -- 保持测量原点不动。跨大水面时不会因引擎后台重寻路而丢掉远岸游标。
     mobility.stop(robot)
     return true
   end
-  if robot.flight_result=="no-landing" then robot.obstacle_at=tick+90 end
+  if robot.flight_result=="no-landing" then robot.obstacle_at=tick+15 end
   return false
 end
 
@@ -97,7 +107,7 @@ function rescue.check(robot,squad,tick,waiting,view,obs,slot)
   end
   w.seen=tick
   if d2(w.anchor,p)>=2.25 then w.anchor,w.moved=p,tick end
-  if (not waiting or robot.crossing or obs and obs.wave) and not (nav and nav.attack) and tick>=(robot.combat_until or 0) then
+  if not (nav and nav.attack) and tick>=(robot.combat_until or 0) then
     if crossing(robot,squad,tick,w,view,obs,slot) then return true end
   else
     w.obstructed,robot.crossing=nil,nil

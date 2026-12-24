@@ -2,6 +2,7 @@
 -- 瓶颈的成员通过。用两段相对运动的最近距离检查迎面、追尾、交叉和对换位置。
 local ground=require("ground")
 local traffic={}
+local march_factor=require('mobility').march_factor
 local min,max,sqrt=math.min,math.max,math.sqrt
 local H=8
 
@@ -49,7 +50,7 @@ local function book(frame,r,path)
   frame.paths[#frame.paths+1]={id=r.entity.unit_number,path=path}
 end
 function traffic.lead(frame,r,q,pace)
-  local step=15*r.cruise*.72*pace
+  local step=15*r.cruise*.72*march_factor*pace
   book(frame,r,predict(r.entity.position,q,step,0))
 end
 
@@ -57,7 +58,7 @@ end
 function traffic.route(frame,r,goal,pace,width,view)
   local e=r.entity
   local p=e.position
-  local step=15*r.cruise*.72*pace*(1+(r.boost or 0))
+  local step=15*r.cruise*.72*march_factor*pace*(1+(r.boost or 0))
   local direct=predict(p,goal,step,0,true)
   local best,point,speed,cost,hold,side
   local function choose(path,q,v,penalty,wait,lane)
@@ -90,7 +91,7 @@ function traffic.route(frame,r,goal,pace,width,view)
   -- 无解时仅短让行，避免预测误差把实际通路封死。后续退回原生避碰与单机脱困。
   if hold or not best then
     r.yielded=r.yielded or frame.tick
-    if frame.tick-r.yielded>=90 then
+    if frame.tick-r.yielded>=30 then
       best,point,speed,hold=direct,goal,pace,false
     end
   else r.yielded=nil end
