@@ -593,7 +593,6 @@ local function rebuild()
     robot.next_vision, robot.last_vision_tick, robot.last_vision_pos, robot.enlisted = nil, nil, nil, nil
     robot.bypass_until, robot.check_at, robot.watch = nil, nil, nil
     robot.jump_after, robot.previous_jump, robot.flight_result = nil, nil, nil
-    robot.kite_retry = nil
     mobility.stop(robot, true)
   end
   for key, squad in pairs(storage.squads) do

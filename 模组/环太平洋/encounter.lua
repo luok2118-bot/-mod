@@ -65,7 +65,6 @@ function encounter.reset(squad)
       r.engaged, r.cell, r.last_response = nil, nil, nil
       r.isolated, r.solo, r.boost, r.stranded = nil, nil, nil, nil
       r.crossing, r.obstacle_at, r.clearing = nil, nil, nil
-      r.kite_retry = nil
     end
   end
 end
@@ -278,58 +277,8 @@ local function assign_targets(battle, fighters, threats)
   return plan
 end
 
-local function ally_near(squad, robot, point, radius)
-  local id = robot.entity.unit_number
-  for key in pairs(squad.members) do
-    if key ~= id then
-      local r = storage.robots[key]
-      if r and r.entity.valid and dist(r.entity.position, point) < radius then return true end
-    end
-  end
-  return false
-end
-
--- 远程机甲后撤落点：背离威胁并略向队伍后方靠拢，避开碰撞和队友占位。
-local function retreat_point(robot, danger, squad, battle)
-  local e = robot.entity
-  local p, tp = e.position, danger.position
-  local dx, dy = p.x - tp.x, p.y - tp.y
-  local d = math.sqrt(dx*dx + dy*dy)
-  if d < .01 then dx, dy, d = 0, 1, 1 end
-  dx, dy = dx/d, dy/d
-  if battle and battle.rear then
-    local rx, ry = battle.rear.x - p.x, battle.rear.y - p.y
-    local rl = math.sqrt(rx*rx + ry*ry)
-    if rl > .5 then
-      dx, dy = dx + rx/rl*.8, dy + ry/rl*.8
-      local l = math.sqrt(dx*dx + dy*dy)
-      if l > .01 then dx, dy = dx/l, dy/l end
-    end
-  end
-  local surface = e.surface
-  local function collides(q)
-    if not (surface and surface.entity_prototype_collides) then return false end
-    return surface.entity_prototype_collides(e.name, q, false)
-  end
-  local steps = {6, 4.5, 3}
-  local angles = {0,.5,-.5,1,-1,1.5,-1.5,2,-2,2.6,-2.6}
-  for _, step in ipairs(steps) do
-    for _, a in ipairs(angles) do
-      local ca, sa = math.cos(a), math.sin(a)
-      local q = {x=p.x+(dx*ca-dy*sa)*step, y=p.y+(dx*sa+dy*ca)*step}
-      local ok = not collides(q) and not ally_near(squad, robot, q, 1.8)
-      if ok and battle and not sectors.assault(squad.zone) and dist(battle.origin, q) > LEASH then
-        ok = false
-      end
-      if ok then return q end
-    end
-  end
-end
-
 local function fight(robot, squad, threats, tick, assigned)
   local pos, model = robot.entity.position, robot.type
-  local nav = robot.nav
-  if nav and nav.kite_until and tick < nav.kite_until then return end
   local best, points, chosen = nil, -math.huge
   local range = balance[model].range
   local target = squad.target
@@ -380,16 +329,8 @@ local function fight(robot, squad, threats, tick, assigned)
     if chosen and model == "deepseek" and dist(pos, chosen.pos) <= range then
       chosen.rockets = (chosen.rockets or 0) + 1
     end
-    -- 远程机甲保持射程带：敌人贴近时先短距后撤，再恢复射击。
-    if chosen and model ~= "gpt" and dist(pos, chosen.pos) < (model == "deepseek" and 8 or 5)
-      and tick >= (robot.kite_retry or 0) then
-      local point = retreat_point(robot, best, squad, squad.battle)
-      if point then
-        mobility.kite(robot, best, point, tick, 24)
-        robot.kite_retry = tick + 45
-        return
-      end
-    end
+    -- 战斗中只下发攻击指令：接近、后撤与横移全部由引擎的移动射击和射程带处理，
+    -- 远程机甲在射程内始终边打边移动，不会为了跑位而中断输出。
     if dist(pos,best.position)>range then rescue.breach(robot,best.position,tick) end
     mobility.pursue(robot, best, tick)
   elseif sectors.assault(squad.zone) and target and target.valid then

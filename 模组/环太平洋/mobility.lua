@@ -263,7 +263,7 @@ function mobility.shared(robot, target, points, tick, pace)
   if not (points and #points > 0) then return false end
   local unit, nav = robot.entity, robot.nav
   local pos = unit.position
-  if not nav or nav.target ~= target or nav.station or nav.kite or nav.shared ~= points then
+  if not nav or nav.target ~= target or nav.station or nav.shared ~= points then
     cancel(robot)
     nav = {target = target, radius = math.max(3, balance[robot.type].range - 1),
       progress = tick, pace = pace or 1, shared = points}
@@ -293,26 +293,13 @@ function mobility.shared(robot, target, points, tick, pace)
   return true
 end
 
--- 远程机甲在敌人贴近时短距后撤，保持射程带并避开队友占位。
-function mobility.kite(robot, target, point, tick, duration)
-  local unit = robot.entity
-  cancel(robot)
-  local nav = {target = target, radius = 1.2, pace = 1, progress = tick,
-    kite_until = tick + (duration or 24), kite = true}
-  robot.nav, robot.last_pos = nav, unit.position
-  storage.moving[unit.unit_number] = true
-  robot.release_at, robot.braced = nil, nil
-  move(robot, nav, point, 1.2, tick)
-end
-
 -- 同一目标只在进入火力范围、转过路口或受阻时才换指令。
 function mobility.pursue(robot, target, tick, pace)
   local unit, nav = robot.entity, robot.nav
   local range = balance[robot.type].range
   local pos, goal = unit.position, target.position
   local d = distance(pos, goal)
-  if nav and nav.kite and tick < (nav.kite_until or 0) then return end
-  if not nav or nav.station or nav.target ~= target or nav.kite or nav.shared then
+  if not nav or nav.station or nav.target ~= target or nav.shared then
     cancel(robot)
     nav = {target = target, radius = math.max(3, range - 1), progress = tick}
     robot.nav, robot.last_pos = nav, pos
