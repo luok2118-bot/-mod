@@ -31,6 +31,7 @@ local function run(n,check)
     mobility.step(tick)
     for key in pairs(team.members) do
       local e=storage.robots[key].entity
+      assert(e.speed<=storage.robots[key].cruise,"移动速度超出底盘上限")
       local goal=e.order.destination
       if goal and not e.blocked then
         local p=e.position
@@ -160,22 +161,24 @@ assert(not head.engaged and tail.engaged and #team.formation.slots==9)
 assert(tail.nav.target==rearBug and head.nav.target==target)
 print("通过：9+1 分线作战，后卫遇袭不回拉主力，同帧双向反击，一侧肃清立即续行")
 
--- 让每种底盘分别落后 120 格，验证追赶、独立攻巢及回归。模拟器按真实速度积分。
+-- 让每种升级底盘分别落后 120 格，验证追赶、独立攻巢及回归。模拟器按真实速度积分。
 for _,id in ipairs({4,7,10}) do
   reset()
   target.position.x=1000
-  run(600)
   local straggler=storage.robots[id]
+  straggler.entity.name=straggler.entity.name.."-w0-c4"
+  mobility.stop(straggler,true)
+  run(600)
   local guide=storage.robots[team.formation.guide]
   local pace=guide.nav.pace
   local initial=straggler.entity.position
   straggler.entity.position={x=initial.x-120,y=initial.y}
   run(615)
-  assert(straggler.solo and straggler.boost==.35 and straggler.nav.target==target)
+  assert(straggler.solo and straggler.nav.pace==1 and straggler.nav.target==target)
   assert(not straggler.nav.station and guide.nav.pace==pace)
   local count=615
-  while count<6000 and straggler.solo do run(15) count=count+15 end
-  assert(count<6000 and not straggler.solo and straggler.nav.station)
+  while count<24000 and straggler.solo do run(15) count=count+15 end
+  assert(count<24000 and not straggler.solo and straggler.nav.station)
   print(("通过：%s 落后 120 格，主力未减速，独立突击后 %.2f 秒重回编队"):format(straggler.type,count/60))
 end
 reset()
@@ -207,8 +210,8 @@ for i=1,43 do
   run(15)
 end
 assert(#team.formation.slots==1 and team.formation.guide==10)
-assert(lone.solo and lone.boost==.35 and lone.nav.target==target and lone.watch.rounds>=2)
-print("通过：主力九台持续接敌，唯一行军的后卫保持加速、独立突击和脱困计时")
+assert(lone.solo and lone.nav.pace==1 and lone.nav.target==target and lone.watch.rounds>=2)
+print("通过：主力九台持续接敌，唯一行军的后卫按底盘上限推进、独立突击和脱困计时")
 
 reset()
 local traffic=require("traffic")

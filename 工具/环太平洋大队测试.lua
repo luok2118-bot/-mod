@@ -1,12 +1,15 @@
 -- 在仓库根目录用 Lua 5.4 运行。仅测脚本和合成几何，时间不包含游戏的原生寻路与渲染。
 -- 用同一驱动对比旧版时，首个参数指定模组目录。旧版只报告指标。
 local race_mode=arg and (arg[1]=="行军" or arg[2]=="行军")
-local old=arg and arg[1]~="行军" and arg[1]
+local heading_mode=arg and (arg[1]=="转向" or arg[2]=="转向")
+local old=arg and arg[1]~="行军" and arg[1]~="转向" and arg[1]
 package.path=(old or "模组/环太平洋").."/?.lua;"..package.path
 defines={command={go_to_location=1,stop=2,attack=3},distraction={none=0},behavior_result={fail=1},
   build_check_type={script=1}}
-local formation=require("formation")
 local mobility=require("mobility")
+-- 对照 1.2.0 时仅在转向实验关闭旧版行军和追赶倍率，再加载避碰预测。
+if heading_mode and old and mobility.march_factor then mobility.march_factor=1 end
+local formation=require("formation")
 local flight=require("flight")
 local encounter=require("encounter")
 local navigation=require("navigation")
@@ -96,7 +99,7 @@ local function reset(count,goal,model)
   end
   squad.leader=units[1].entity
 end
-local function tick(t,freeze)
+local function tick(t,freeze,sway)
   game.tick=t
   local before=os.clock()
   flight.step(t)
@@ -105,6 +108,7 @@ local function tick(t,freeze)
     if not encounter.update(squad,t,hostile) then formation.march(squad,t) end
     for id in pairs(storage.paths) do mobility.finished{id=id,tick=t} end
   end
+  if heading_mode and old then for _,r in ipairs(units) do r.boost=nil end end
   mobility.step(t)
   local ms=(os.clock()-before)*1000
   stats.peak=math.max(stats.peak,ms)
@@ -132,7 +136,14 @@ local function tick(t,freeze)
         local range=c.radius or require("prototypes.balance")[r.type].range
         if d>range then
           local k=math.min(e.speed,d)/d
-          local dest=p(a.x+(q.x-a.x)*k,a.y+(q.y-a.y)*k)
+          local dx,dy=(q.x-a.x)*k,(q.y-a.y)*k
+          -- 只给前导施加横向绕人扰动，旋转速度向量，保证每一步的实际长度不变。
+          if sway and squad.formation and squad.formation.guide==e.unit_number then
+            local angle=math.sin(t*math.pi/45)*.4
+            local c,s=math.cos(angle),math.sin(angle)
+            dx,dy=dx*c-dy*s,dx*s+dy*c
+          end
+          local dest=p(a.x+dx,a.y+dy)
           if not blocked(dest) then e.position=dest end
         end
       end
@@ -155,6 +166,109 @@ local function report(label,extra)
     label,depth,width,x,stats.scans,stats.orders,stats.total,stats.peak,extra or ""))
 end
 local function check(ok,msg) if not old then assert(ok,msg) end end
+
+-- 固定起点和地面移速上限。统计队员的实际步进方向，排除外部干预的前导。
+local function bearings(label,n,dy,sway)
+  reset(n,430)
+  target.position.y=dy
+  local last,prev={},{}
+  local turns,orders,stops,reverse,walk,progress=0,0,0,0,0,0
+  local threshold=math.cos(math.rad(5))
+  for t=0,2699 do
+    if t==300 then stats.orders=0 end
+    tick(t,false,sway and t>=300)
+    for id,r in ipairs(units) do
+      local e=r.entity
+      local q=e.position
+      check(e.speed<=r.cruise+1e-9,"超出底盘速度")
+      if t>=300 and id~=squad.formation.guide then
+        local a=last[id]
+        local dx,dy=q.x-a.x,q.y-a.y
+        local d=math.sqrt(dx*dx+dy*dy)
+        if d<1e-7 then stops=stops+1
+        else
+          local advance=distance(a,target.position)-distance(q,target.position)
+          if advance<0 then reverse=reverse+1 end
+          if prev[id] and dx*prev[id].x+dy*prev[id].y<d*threshold then turns=turns+1 end
+          walk,progress=walk+d,progress+advance
+          prev[id]=p(dx/d,dy/d)
+        end
+      end
+      last[id]=q
+    end
+  end
+  orders=stats.orders
+  local excess=100*(walk-progress)/walk
+  print(("%s 队员转向≥5度 %d 倒走 %d 机帧 停步 %d 机帧 全队指令 %d 额外路程 %.3f%%"):format(
+    label,turns,reverse,stops,orders,excess))
+  check(reverse==0 and stops==0 and turns<=n and orders<=n*4 and excess<1.2,"开阔地反复纠偏、停步或绕远")
+  check(stats.requests==0 and stats.waves==0,"开阔地不需要申请绕行或起飞")
+end
+if heading_mode then
+  bearings("30 台平地",30,0,false)
+  bearings("30 台领队避让",30,0,true)
+  bearings("30 台斜向避让",30,238,true)
+  bearings("10 台斜向避让",10,-190,true)
+  if old then return end
+  -- 不让模拟器替机甲推挤或穿人。沿命令积分，检查平地上每对机甲的 1 格足底。
+  for _,spec in ipairs({{30,0},{30,180},{100,-371}}) do
+    reset(spec[1],430)
+    target.position.y=spec[2]
+    for t=0,2699 do
+      tick(t)
+      if t%5==0 then
+        for i,r in ipairs(units) do
+          local a=r.entity.position
+          for j=1,i-1 do
+            local b=units[j].entity.position
+            assert(math.abs(a.x-b.x)>=1 or math.abs(a.y-b.y)>=1,
+              ("空地队位相撞，人数 %d，时刻 %d，编号 %d 和 %d"):format(spec[1],t,i,j))
+          end
+        end
+      end
+    end
+  end
+  print("通过：30 台正向、斜向与 100 台斜向直行，采样足底无重叠")
+
+  reset(30,320)
+  tick(0)
+  local guide=units[squad.formation.guide]
+  local original=guide.entity.commandable.command
+  assert(original.pathfind_flags.prefer_straight_paths and original.destination.x>38)
+  wall(20,-30,22,30)
+  tick(15)
+  assert(guide.nav.goal.x<20 and guide.nav.goal.x>0 and not guide.flight)
+  objects={}
+  tick(30)
+  assert(guide.nav.line and guide.nav.goal.x>38)
+  target.position=p(-100,210)
+  tick(45)
+  for _,r in ipairs(units) do
+    assert(r.nav and r.nav.goal.y>r.entity.position.y and r.nav.goal.x<r.entity.position.x)
+  end
+  bugs[1]={valid=true,unit_number=701,position=p(-2),health=300,
+    name="big-biter",type="unit",force=enemy,surface=surface}
+  tick(60)
+  for _,r in ipairs(units) do assert(r.nav.attack and not r.nav.line and r.entity.speed<=r.cruise) end
+  print("通过：临时筑墙立即缩短路段，拆墙后继续直行，改目标立即转向，接敌立即开火")
+
+  reset(10,320)
+  tick(0,true)
+  local pilot=units[squad.formation.guide]
+  local origin=pilot.entity.position
+  for t=15,135,15 do
+    pilot.entity.position=p(origin.x,origin.y+(t%30==0 and 0 or .6))
+    tick(t,true)
+    if t==60 then
+      assert(pilot.nav.refocused and math.abs(distance(pilot.nav.goal,origin)-8)<.01)
+    end
+  end
+  assert(stats.orders==30 and pilot.nav.advanced==0,"横摆只重试一次，不能刷新前进时间")
+  tick(150,true)
+  assert(not pilot.nav.station and pilot.bypass_until,"长期横摆须退出直行并重新寻路")
+  print("通过：横向摆动不计为前进，直行重试不掩盖持续受阻")
+  return
+end
 
 -- 一旦树木死亡，除 valid 外访问任何字段都像游戏中的 LuaEntity 一样抛错。
 local function tree(l,t,r,b,kind)
@@ -180,10 +294,16 @@ local function race(label,count,limit,waves,layout)
   reset(count,320)
   if layout then layout() end
   local first,bulk,last,stops=nil,nil,nil,0
+  local guide
   for t=0,12000 do
     tick(t)
+    if waves==7 and stats.wave==t then
+      guide=guide or squad.formation.guide
+      check(squad.formation.guide==guide,"领队状态良好时连续越障不应反复换列")
+    end
     local n=0
     for _,r in ipairs(units) do
+      check(r.entity.speed<=r.cruise+1e-9,"行军速度超出底盘上限")
       if r.entity.position.x>=240 then n=n+1 end
       if not r.flight and r.entity.commandable.command.type==defines.command.stop then stops=stops+1 end
     end
@@ -194,24 +314,24 @@ local function race(label,count,limit,waves,layout)
   local function time(t) return t and ("%.2f"):format(t/60) or "超时" end
   report(label,("通过 240 格 首台 %s 秒 九成 %s 秒 末台 %s 秒 停步 %d 机帧 越障落地 %d 次 起飞批次 %d"):format(
     time(first),time(bulk),time(last),stops,stats.ground,stats.waves))
-  check(last and last<=60*limit and last-first<=180,label.." 未在时限内全员通过")
+  check(last and last<=60*limit and last-first<=math.ceil(math.sqrt(count)*2.55/.034),label.." 未在时限内全员通过")
   check(stats.ground==count*waves and stats.waves==waves,label.." 不应逐批起飞或跳过无障碍路段")
   check(stats.requests==0,label.." 不应申请额外路径")
-  if not layout then check(stops==0 and stats.orders<count*25,"空地不停车、不频繁重发") end
+  if not layout then check(stops==0 and stats.orders<count*12,"空地不停车、不频繁重发") end
 end
 if race_mode then
-  race("30 台平地",30,27,0)
-  race("30 台连续墙",30,20,7,function()
+  race("30 台平地",30,125,0)
+  race("30 台连续墙",30,100,7,function()
     for x=30,210,30 do wall(x,-60,x+2,60) end
   end)
-  race("30 台斜岸",30,26,1,function()
+  race("30 台斜岸",30,125,1,function()
     for y=-22,22,2 do wall(70+y*.65,y,81+y*.65,y+2) end
   end)
-  race("30 台宽水面",30,20,1,function() water={30,150} end)
-  race("100 台平地",100,30,0)
-  race("100 台横墙",100,30,1,function() wall(45,-50,48,50) end)
+  race("30 台宽水面",30,90,1,function() water={30,150} end)
+  race("100 台平地",100,130,0)
+  race("100 台横墙",100,130,1,function() wall(45,-50,48,50) end)
   if not old then
-    race("30 台连续林带",30,30,0,function()
+    race("30 台连续林带",30,130,0,function()
       for x=35,210,35 do
         for k=0,3 do tree(x+k,-40,x+k+.6,40,k%2==1 and "simple-entity" or "tree") end
       end
@@ -300,7 +420,7 @@ for _,r in ipairs(units) do
   assert(order.destination and order.destination.x<20.5 and order.destination.x>r.entity.position.x,
     "到墙前只提交通往近侧的路段")
 end
-for t=1,200 do tick(t) end
+for t=1,600 do tick(t) end
 assert(stats.ground==30 and stats.waves==1 and stats.requests==0)
 print("通过：分段长墙前无隔墙指令，全部成员一次越过")
 
@@ -351,7 +471,7 @@ reset(30,320,"gpt")
 water={4,20}
 bugs[1]={valid=true,unit_number=8787,position=p(25),health=2000,
   name="behemoth-biter",type="unit",force=enemy,surface=surface}
-for t=0,120 do
+for t=0,400 do
   tick(t)
   if t==0 then assert(stats.air==30,"隔水且全队射程外的守军不应导致隔岸空等") end
 end

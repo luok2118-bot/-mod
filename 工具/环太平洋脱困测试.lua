@@ -118,7 +118,7 @@ local function jam(kind)
   prison(0,0,.55)
   march(0)
   assert(not guide.flight and r.flight and r.flight.start==0 and r.flight.windup==3)
-  assert(r.flight.duration==28 and not r.nav and not team.formation.reform_at)
+  assert(r.flight.duration==math.ceil(r.flight.distance/.16)+r.flight.half and not r.nav and not team.formation.reform_at)
   return r
 end
 for _,kind in ipairs({"gpt","claude","deepseek"}) do
@@ -133,7 +133,7 @@ for _,kind in ipairs({"gpt","claude","deepseek"}) do
     assert(e.position.x==0 and not r.nav)
     if t>=f.windup then
       local frame=t-f.windup
-      local pose=math.floor(31*math.min(frame,f.duration-1-frame)/(f.half-1)+.5)
+      local pose=math.floor(31*math.min(frame,f.duration-1-frame,f.half-1)/(f.half-1)+.5)
       assert(f.layers.body.animation_frame==pose)
       assert(f.layers.fire.animation_frame==f.layers.body.animation_frame)
       if frame==f.half-1 then assert(f.layers.body.target.y<f.layers.shadow.target.y-2) end
@@ -150,7 +150,8 @@ print("通过：三机型独立脱困、短跳逐帧姿态和投影、起降双�
 for _,cause in ipairs({"敌群","受伤","战斗","墙","被占","传送失败","失效","升级","目标消失"}) do
   local r=jam("claude")
   local f=r.flight
-  local mid=f.start+f.windup+f.half-1
+  -- 最后一次改降检查后发生变化，必须靠触地复查中止。
+  local mid=f.start+f.windup+f.duration-f.half-1
   for t=1,mid do march(t) end
   if cause=="敌群" then threats=1
   elseif cause=="受伤" then r.combat_until=1050
@@ -290,7 +291,7 @@ for tick=0,15 do
   end
 end
 local long=assert(r.flight)
-assert(long.to.x>=132 and long.to.x<=134 and long.duration==math.ceil(long.distance/.72)+32 and long.wash.time_to_live>long.duration)
+assert(long.to.x>=132 and long.to.x<=134 and long.duration==math.ceil(long.distance/.16)+32 and long.wash.time_to_live>long.duration)
 local end_tick=long.start+long.windup+long.duration
 local last_x=0
 for tick=16,end_tick-1 do
@@ -300,7 +301,7 @@ for tick=16,end_tick-1 do
   if body then
     assert(body.animation_frame>=0 and body.animation_frame<32)
     assert(long.layers[1].animation_frame<64 and long.layers[-1].animation_frame>=0)
-    assert(body.target.x>=last_x and body.target.x<=long.to.x and body.target.x-last_x<.73)
+    assert(body.target.x>=last_x and body.target.x<=long.to.x and body.target.x-last_x<.161)
     last_x=body.target.x
   end
 end

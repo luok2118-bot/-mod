@@ -207,12 +207,32 @@ function flight.try(robot,squad,tick,goal,block,wave,slot,view)
     ankle=robot.type=="gpt" and 25 or 23,cos=math.cos(angle),sin=math.sin(angle),
     dx=dx,dy=dy,distance=math.sqrt(dx*dx+dy*dy),name=prefix..robot.type.."-"..dir,layers={}}
   f.half=min(HALF,math.max(14,math.ceil(f.distance*.45)))
-  f.duration=math.max(2*f.half,math.ceil(f.distance/.72)+f.half)
+  f.duration=math.max(2*f.half,math.ceil(f.distance/.16)+f.half)
   f.horizon,f.windup=horizon,WINDUP
   robot.flight,storage.flights[f.id]=f,f
   robot.jump_after,robot.flight_result=tick+15,"lift"
   lift(f,e)
+  if wave then
+    wave.arrivals=wave.arrivals or {}
+    wave.arrivals[#wave.arrivals+1]=f
+  end
   return true
+end
+
+-- 同一轮越障的近似航程同步落地，防止先落地者前行时占掉后排的落点。
+-- 仅放慢较短的航段，最多相差两秒。远处的另一条河道不能拖慢近处短跳。
+function flight.synchronize(wave)
+  local list=wave and wave.arrivals
+  if not list or #list<2 then return end
+  table.sort(list,function(a,b) return a.duration>b.duration end)
+  local finish=list[1].duration
+  for _,f in ipairs(list) do
+    if finish-f.duration>120 then finish=f.duration end
+    if finish>f.duration then
+      f.duration=finish
+      if f.wash.valid then f.wash.time_to_live=finish+48 end
+    end
+  end
 end
 
 -- 同帧降落的本队成员共享岸边地形。实际占位、可放置性和起点敌情仍逐台复查。

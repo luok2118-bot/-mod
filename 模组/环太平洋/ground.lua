@@ -361,6 +361,11 @@ function ground.berth(unit,base,goal,taken,block,wave,slot)
   wave.bank=wave.bank or forward
   local first=math.ceil((forward-wave.bank-.15)/pitch)
   local lane=floor(lateral/pitch+.5)
+  -- 跨过长墙时尽量在原列的延长线上落地，避免不同列在对岸汇成一列又交叉展开。
+  if wave.wide then
+    local assigned=floor(slot.side/2.4+.5)
+    lane=lane+max(-3,math.min(3,assigned-lane))
+  end
   local ranks=math.max(5,math.min(12,wave.rows+1))
   local depth=math.min(ranks-1,wave.rows-slot.row)
   local start=unit.position

@@ -38,7 +38,7 @@ local function snapshot(job, tick)
       local w=r.watch or {}
       local state = r.flight and "flight" or tick<(r.ram_at or 0) and "clear" or slots[id] and slots[id].waiting and "wait"
         or slots[id] and slots[id].yielding and "yield" or nav.attack and "fire"
-        or nav.station and "follow" or nav.planning and "queued" or nav.request and "request" or nav.retry and "retry"
+        or nav.line and "line" or nav.station and "follow" or nav.planning and "queued" or nav.request and "request" or nav.retry and "retry"
         or nav.shared and (f.corridor and "corridor" or "shared")
         or nav.waypoints and (nav.local_route and "astar" or "native") or nav.goal and "direct" or "hold"
       lines[#lines+1] = table.concat({"unit",ref(e),r.type,state,"cmd",cmd and cmd.type or "-",
@@ -48,7 +48,7 @@ local function snapshot(job, tick)
         "waypoint",nav.cursor or 0,nav.waypoints and #nav.waypoints or 0,
         "request",nav.request or "-", "attempt",nav.attempt or 0,"failed",nav.failed and 1 or 0,
         "still",tick-(w.moved or tick),"localAge",tick-(w.since or tick),"escape",w.rounds or 0,
-        "cell",r.cell or "-","solo",r.solo and 1 or 0,"boost",r.boost or 0,
+        "cell",r.cell or "-","solo",r.solo and 1 or 0,"pace",nav.pace or 0,"advanceAge",tick-(nav.advanced or tick),
         "obstacle",r.obstacle or "-","crossed",r.crossing and r.crossing.cursor or 0,
         "airTicks",r.flight and r.flight.duration or 0,"flight",r.flight_result or "-","landing",xy(r.flight and r.flight.to)}, " ")
     end

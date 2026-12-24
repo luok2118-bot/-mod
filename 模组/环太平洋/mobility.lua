@@ -4,10 +4,9 @@ local balance = require("prototypes.balance")
 local upgrades = require("upgrades")
 local navigation = require("navigation")
 local ground = require("ground")
--- 保留底盘和开火移速。行军、避碰预测使用同一倍率。
-local mobility = {march_factor=4.2}
+local mobility = {}
 local flags = {
-  prefer_straight_paths = false, cache = false,
+  prefer_straight_paths = true, cache = false,
   allow_destroy_friendly_entities = false, allow_paths_through_own_entities = false,
 }
 local function distance(a, b)
@@ -158,16 +157,8 @@ function mobility.step(tick)
       -- 开火立即制动。离开射程后短暂保持，随后液压驱动逐渐恢复，防止在射程边缘抽动。
       robot.braced = tick < (robot.release_at or 0)
       local cap = robot.braced and (robot.type == "deepseek" and 0.14 or 0.22) or 1
-      robot.throttle = math.min(cap, (robot.throttle or 0.30) + .10)
-      if not robot.braced then
-        if nav.attack or robot.engaged then
-          -- 接近射程时保留原生攻击命令，进入射程的第一帧就按武器类型制动。
-          speed=speed*2.25
-        else
-          speed=speed*mobility.march_factor
-          if tick >= (robot.combat_until or 0) then speed=speed*(1+(robot.boost or 0)) end
-        end
-      end
+      -- 跟队、追赶和接敌都以本机实际底盘为上限。只允许减速，不叠加赶路倍率。
+      robot.throttle = math.min(cap, (robot.throttle or 0.30) + .045)
       unit.speed = math.max(0.006, speed * math.min(robot.throttle, nav.pace))
     else
       storage.moving[key] = nil
@@ -375,7 +366,11 @@ function mobility.follow(robot, target, point, tick, pace, tactical, side, strai
   end
   local p = unit.position
   nav.pace = pace
-  if distance(p,nav.last) > .4 then nav.last, nav.advanced = p, tick end
+  -- 直线路段只计算向端点取得的进展。原地转圈和来回横移不能刷新计时。
+  if nav.line and nav.goal then
+    local left=distance(p,nav.goal)
+    if left<nav.best-.25 then nav.best,nav.advanced,nav.refocused=left,tick,nil end
+  elseif distance(p,nav.last) > .4 then nav.last, nav.advanced = p, tick end
   if nav.failed or tick-nav.advanced >= 150 then
     if not tactical then
       robot.bypass_until = tick+180
@@ -399,19 +394,25 @@ function mobility.follow(robot, target, point, tick, pace, tactical, side, strai
     end
     nav.waypoints,nav.goal=nil,nil
   end
-  -- 让路横移小于普通队位的重发阈值，车道改变时也要立即执行。
-  local switch=nav.side~=side
-  nav.side=side
-  -- 直线行军时复用前一段命令。横向换道、转弯和快抵达时立即换点。
-  local threshold=robot.wide and not side and 4.4 or 2.4
-  if straight and nav.goal then
-    local x,y=point.x-p.x,point.y-p.y
-    local cross=(nav.goal.x-p.x)*y-(nav.goal.y-p.y)*x
-    if cross*cross<=2.25*(x*x+y*y) then threshold=12 end
-  end
-  if not nav.goal or switch or distance(nav.goal,point) >= threshold or
-    (distance(p,nav.goal) < (straight and 6 or 1.25) and distance(nav.goal,point) > .6) then
-    move(robot,nav,point,.5,tick)
+  -- 空地端点固定，只有选定了下一段路线才重发。队速调节无需中断原生命令。
+  local switch=nav.side~=side or nav.line~=straight
+  nav.side,nav.line=side,straight
+  if straight then
+    if switch or nav.goal~=point then
+      nav.advanced,nav.refocused=tick,nil
+      move(robot,nav,point,.5,tick)
+    elseif not nav.refocused and tick-nav.advanced>=60 and distance(p,point)>10 then
+      -- 平地一秒没有净进展时只重试一次已验证的前 8 格。保留原超时，不能以重发掩盖卡死。
+      local t=8/distance(p,point)
+      nav.refocused=true
+      move(robot,nav,{x=p.x+(point.x-p.x)*t,y=p.y+(point.y-p.y)*t},.5,tick)
+    end
+  else
+    local threshold=robot.wide and not side and 4.4 or 2.4
+    if not nav.goal or switch or distance(nav.goal,point)>=threshold or
+      (distance(p,nav.goal)<1.25 and distance(nav.goal,point)>.6) then
+      move(robot,nav,point,.5,tick)
+    end
   end
   return true
 end

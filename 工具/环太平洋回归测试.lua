@@ -428,7 +428,11 @@ assert(fl.caps.gpt == 44)
 events.on_gui_click{player_index = 1, element = widgets["pr-gpt-minus"], control = true}
 assert(fl.caps.gpt == 0 and not widgets["pr-gpt-minus"].enabled)
 local key, squad = next(storage.squads)
-assert(storage.robots[squad.formation.guide].entity.commandable.command.destination == near.position)
+local first=storage.robots[squad.formation.guide]
+local goal=first.entity.commandable.command.destination
+local from=first.entity.position
+assert(first.nav.target==near and first.nav.goal==goal and first.nav.line and
+  (goal.x-from.x)*(near.position.x-from.x)+(goal.y-from.y)*(near.position.y-from.y)>0)
 assert(charts == 1)
 local function run(first, last)
   for n = first, last do tick(n) end

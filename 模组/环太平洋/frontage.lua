@@ -31,7 +31,7 @@ end
 
 -- 观测窗口向目标平移，覆盖前方探测线和两侧队位，避免每台单独重复搜地。
 local function reach(f)
-  return min(48,max(32,(f.depth or 1)*3+18))
+  return min(48,max(32,(f.depth or 1)*3+22))
 end
 
 function frontage.view(f,pilot)
@@ -41,7 +41,7 @@ function frontage.view(f,pilot)
   local advance=min(10,length*.5)
   local t=advance/max(.1,length)
   local center={x=p.x+(goal.x-p.x)*t,y=p.y+(goal.y-p.y)*t}
-  return ground.view(pilot,center,max(24,reach(f)-advance+3,f.extent+advance+5))
+  return ground.view(pilot,center,max(45-advance,reach(f)-advance+3,f.extent+advance+5,(f.depth or 0)*3+19))
 end
 
 -- 沿整队的进攻方向同时看各机脚下的通道。斜岸、错列厂房、分段城墙
@@ -67,29 +67,67 @@ function frontage.observe(f,view)
   end
   if not near or n<2 then return records end
   local wave={origin=a,fx=fx,fy=fy,rows=f.depth or f.slots[#f.slots].row,
-    view=view,horizon=horizon,size=n}
+    view=view,horizon=horizon,size=n,wide=f.rows~=nil}
   for _,v in pairs(records) do if v.block and not v.block.clear then v.wave=wave end end
   return records,wave
 end
 
--- 只让引擎计算到达障碍近侧的这一小段路，避免提前围着长墙、湖岸绕行。
--- 开阔地的领队也只提交已探测的直线段。进攻目标始终留在原小队。
-function frontage.runup(f,obs,r,d,lead)
+-- 成队时用领队和静止目标确定行军轴。横向让路只改变本机位置，不旋转整队。
+-- 真正改变目标或重新编队时建立新轴。转弯和瓶颈仍然使用实走轨迹。
+function frontage.align(f,pilot)
+  local a,q=f.axis,f.target.position
+  if a and a.goal.x==q.x and a.goal.y==q.y then return end
+  local p=pilot.position
+  local d=max(.1,dist(p,q))
+  f.axis={x=(q.x-p.x)/d,y=(q.y-p.y)/d,goal={x=q.x,y=q.y}}
+  f.gates=nil
+end
+
+-- 前方有真实阻挡时，先只提交到达近侧的这一小段路，避免提前绕远。
+function frontage.runup(f,obs,r,d)
   if not obs or f.assault or f.reform_at or f.corridor or r.solo or r.flight or r.braced
     or r.nav and (r.nav.attack or r.nav.waypoints or r.nav.planning or r.nav.request or r.nav.retry)
     or d<=35 then return end
-  local p=r.entity.position
   local block=obs.block
-  if block then
-    if block.entry<=3.5 or obs.wave or block.object and not block.object.valid then return end
-    local step=block.entry-1
-    return {x=p.x+step*block.dx,y=p.y+step*block.dy}
+  if not block or block.entry<=3.5 or obs.wave or block.object and not block.object.valid then return end
+  local p=r.entity.position
+  local step=block.entry-1
+  return {x=p.x+step*block.dx,y=p.y+step*block.dy}
+end
+
+-- 各机甲沿本排的平行直线行进。纵向误差只调节步速，横向偏差在一整段内消除。
+-- 端点必须在前方且整段足底通畅。新筑墙、引擎绕行或接敌立即交回相应控制。
+function frontage.line(f,slot,r,obs,d,view,head)
+  local nav=r.nav
+  if not obs or obs.block or not view or f.width<1 or f.corridor or f.reform_at or f.assault
+    or f.open_at and f.step-f.open_at<slot.back or d<=36 or f.gates and d<=55 or r.crossing or r.flight or r.braced
+    or f.target.type~="unit-spawner" or nav and (nav.attack or nav.waypoints or nav.planning or nav.request or nav.retry)
+    then return end
+  local a,p=f.axis,r.entity.position
+  local fx,fy=a.x,a.y
+  local x,y=a.goal.x-p.x,a.goal.y-p.y
+  local along=x*fx+y*fy
+  if along<=36 or r.solo and abs(y*fx-x*fy)>f.extent+6 then return end
+  -- 领队短暂让路或落到队中时，由多数队员的投影维持纵向进度。
+  local lead=min(8,max(0,f.virtual.median or 0))
+  local lag=(head.x-p.x)*fx+(head.y-p.y)*fy-slot.back+lead
+  local point=nav and nav.line==a and nav.goal
+  if point then
+    local dx,dy=point.x-p.x,point.y-p.y
+    local ahead=dx*fx+dy*fy
+    if ahead<=3 or abs(dy*fx-dx*fy)>.55*ahead then point=nil end
   end
-  if lead and f.depth and d>86 then
-    local t=(reach(f)-2)/d
-    local q=f.target.position
-    return {x=p.x+(q.x-p.x)*t,y=p.y+(q.y-p.y)*t}
+  if not point then
+    local step=min(42,along-28)
+    local shift=max(-step*.32,min(step*.32,slot.side+y*fx-x*fy))
+    point={x=p.x+step*fx-shift*fy,y=p.y+step*fy+shift*fx}
   end
+  if ground.barrier(r.entity,point,nil,math.huge,view) then
+    -- 外翼擦墙时沿本机已经探明的目标方向前进，避免为了凑队形撞墙。
+    local t=min(reach(f)-1,d-28)/d
+    point={x=p.x+x*t,y=p.y+y*t}
+  end
+  return point,lag
 end
 
 -- 一侧有墙就将队位向可通行侧平移。只有脚下这一排需要收窄，其余排继续保持正面。
@@ -142,28 +180,6 @@ end
 function frontage.pace(d,limit)
   if not limit or d>=limit then return 1 end
   return max(.36,1-(limit-d)*.045)
-end
-
--- 在巢前预先横向展开。落后者向前冲，先到者在交火前留出合围时间。
-function frontage.approach(f,slot,r,d,view)
-  if not (f.rows or f.staging) or f.assault or r.solo or r.flight or r.braced or d>86 or d<=35
-    or r.nav and (r.nav.attack or r.nav.planning or r.nav.request or r.nav.waypoints) then return end
-  if f.target.type~="unit-spawner" then return end
-  if slot.row==1 and slot.side==0 then return end
-  local center=f.target.position
-  if not f.axis then
-    local p=storage.robots[f.guide].entity.position
-    local l=max(.1,dist(center,p))
-    f.axis={x=(center.x-p.x)/l,y=(center.y-p.y)/l}
-  end
-  local x,y=f.axis.x,f.axis.y
-  local side=slot.side*1.18
-  local radius=27+slot.back*.5
-  if d<=radius+1 then return end
-  local q={x=center.x-x*radius-y*side,y=center.y-y*radius+x*side}
-  if dist(q,center)>=d or ground.blocked(r.entity,q,view)
-    or ground.barrier(r.entity,q,nil,12,view) then return end
-  return q
 end
 
 return frontage

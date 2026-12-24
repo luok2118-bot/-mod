@@ -65,8 +65,9 @@ end
 -- 在靠近本队的一侧沿弧线分配不同进攻入口。先看真实地形与危险，再按同排
 -- 到达代价分派。没有合法入口时保留直攻，绝不为了包围而绕到巢后。
 function positions.deploy(squad,f,tick,view)
-  if f.gates and tick<f.gate_tick then return end
-  f.gates,f.gate_tick={},tick+120
+  -- 同一次攻巢保留已分配的入口。反复按瞬时距离重排会让两翼中途交换位置。
+  if f.gates then return end
+  f.gates={}
   if f.target.type~="unit-spawner" or #f.slots<3 then return end
   local center=f.target.position
   local origin=storage.robots[f.guide].entity.position
@@ -121,6 +122,11 @@ function positions.gate(f,robot,d,view)
     or robot.solo or robot.braced or (robot.nav and (robot.nav.attack or robot.nav.planning or robot.nav.request
       or robot.nav.waypoints)) then return end
   local p=robot.entity.position
-  if dist(p,q)>1.5 and dist(p,q)<d and not ground.barrier(robot.entity,q,nil,d,view) then return q end
+  local goal=f.target.position
+  local s=dist(p,q)
+  local dot=(q.x-p.x)*(goal.x-p.x)+(q.y-p.y)*(goal.y-p.y)
+  if s>1.5 and dot>.55*d*s and dist(q,goal)<d-1 and not ground.barrier(robot.entity,q,nil,s,view) then return q end
+  -- 已通过、偏转过大或入口被堵，之后直接攻击，不折返补位。
+  f.gates[robot.entity.unit_number]=nil
 end
 return positions

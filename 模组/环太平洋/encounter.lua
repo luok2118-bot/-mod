@@ -65,7 +65,7 @@ end
 function encounter.reset(squad)
   squad.battle, squad.incoming, squad.contacts, squad.scan_at = nil, nil, nil, nil
   squad.ignored, squad.cells, squad.supporting, squad.responded = nil, nil, nil, nil
-  squad.crossing, squad.tactics, squad.traffic, squad.acid = nil, nil, nil, nil
+  squad.crossing, squad.tactics, squad.traffic, squad.acid, squad.landing = nil, nil, nil, nil, nil
   for id in pairs(squad.members) do
     local r = storage.robots[id]
     if r then
@@ -213,7 +213,7 @@ end
 local function issue(robot,order,tick)
   flight.cancel(robot)
   robot.watch,robot.combat_until=nil,tick+300
-  robot.crossing,robot.clearing,robot.boost,robot.stranded=nil,nil,nil,nil
+  robot.crossing,robot.clearing,robot.stranded=nil,nil,nil
   robot.intercept,robot.yielded=order.intercept,nil
   if dist(robot.entity.position,order.target.position)>balance[robot.type].range then
     rescue.breach(robot,order.target.position,tick)

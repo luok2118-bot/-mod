@@ -2,7 +2,6 @@
 -- 瓶颈的成员通过。用两段相对运动的最近距离检查迎面、追尾、交叉和对换位置。
 local ground=require("ground")
 local traffic={}
-local march_factor=require('mobility').march_factor
 local min,max,sqrt=math.min,math.max,math.sqrt
 local H=8
 
@@ -50,7 +49,7 @@ local function book(frame,r,path)
   frame.paths[#frame.paths+1]={id=r.entity.unit_number,path=path}
 end
 function traffic.lead(frame,r,q,pace)
-  local step=15*r.cruise*.72*march_factor*pace
+  local step=15*r.cruise*.72*pace
   book(frame,r,predict(r.entity.position,q,step,0))
 end
 
@@ -58,7 +57,7 @@ end
 function traffic.route(frame,r,goal,pace,width,view)
   local e=r.entity
   local p=e.position
-  local step=15*r.cruise*.72*march_factor*pace*(1+(r.boost or 0))
+  local step=15*r.cruise*.72*pace
   local direct=predict(p,goal,step,0,true)
   local best,point,speed,cost,hold,side
   local function choose(path,q,v,penalty,wait,lane)
@@ -98,6 +97,60 @@ function traffic.route(frame,r,goal,pace,width,view)
   if side then r.lane=side end
   book(frame,r,best or predict(p,p,0,0))
   return point or goal,speed or pace,hold or not best,side
+end
+
+-- 直线段保持端点不变。只比较相邻机甲在前进轴上的间距及横向收敛速度。
+-- 取上一轮指令快照，避免队列遍历顺序和单次踏步速度影响后方成员。
+function traffic.lanes(f)
+  local a=f.axis
+  local grid,units={},{}
+  for index,slot in ipairs(f.slots) do
+    local r=storage.robots[slot.key]
+    local nav=r.nav
+    if nav and nav.goal and (nav.line==a or r.solo and nav.target==f.target)
+      and not (r.flight or r.engaged or nav.attack or nav.failed or nav.waypoints or nav.request or nav.planning) then
+      local p=r.entity.position
+      local along=p.x*a.x+p.y*a.y
+      local side=p.y*a.x-p.x*a.y
+      local dx,dy=nav.goal.x-p.x,nav.goal.y-p.y
+      local k=r.cruise*min(1,nav.pace)/max(.01,sqrt(dx*dx+dy*dy))
+      local i,j=math.floor(along/4),math.floor(side/4)
+      local item={x=along,y=side,v=(dx*a.x+dy*a.y)*k,w=(dy*a.x-dx*a.y)*k,rank=index,i=i,j=j}
+      grid[i]=grid[i] or {}
+      local bucket=grid[i][j] or {}
+      grid[i][j]=bucket
+      bucket[#bucket+1]=item
+      units[slot.key]=item
+    end
+  end
+  return {grid=grid,units=units}
+end
+
+function traffic.spacing(lanes,r,pace)
+  local u=lanes and lanes.units[r.entity.unit_number]
+  if not u then return pace end
+  for i=u.i-1,u.i+1 do
+    local row=lanes.grid[i]
+    if row then
+      for j=u.j-1,u.j+1 do
+        local cell=row[j]
+        if cell then
+          for _,v in ipairs(cell) do
+            local gap,side=v.x-u.x,v.y-u.y
+            if gap<3 and (gap>.1 or gap>=-.1 and v.rank<u.rank) then
+              -- 预留约一秒的横移余量，已分开的相邻列不互相限速。
+              local near=side*(v.w-u.w)<0 and math.abs(side)-math.abs(v.w-u.w)*42 or math.abs(side)
+              if near<1.48 then
+                local limit=(v.v+(gap-1.65)*.014)/r.cruise
+                pace=min(pace,max(.42,limit))
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  return pace
 end
 
 return traffic
