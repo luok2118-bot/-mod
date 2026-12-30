@@ -37,7 +37,7 @@ local function world()
   s.find_entities_filtered = function(q)
     if q.name == "pacific-rim-frontline" then return s.fronts end
     if q.name then
-      assert(q.type=="unit" and #q.name==75)
+      assert(#q.name==150)
       local names, found = {}, {}
       for _,name in ipairs(q.name) do assert(not names[name]) names[name]=true end
       s.scans=s.scans+1

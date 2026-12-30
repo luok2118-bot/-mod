@@ -592,6 +592,7 @@ local function rebuild()
   records.recount()
   for key, robot in pairs(storage.robots) do
     cadence.track("robots", key, robot)
+    flight.restore(robot, game.tick)
     robot.next_visual, robot.detail, robot.sleeping, robot.next_observe = nil, nil, nil, nil
     robot.next_vision, robot.last_vision_tick, robot.last_vision_pos, robot.enlisted = nil, nil, nil, nil
     robot.bypass_until, robot.check_at, robot.watch = nil, nil, nil
@@ -642,6 +643,7 @@ end
 local function handle_removed(event, died)
   local robot = storage.robots[event.entity.unit_number]
   if robot then
+    flight.remove(robot)
     mobility.remove(event.entity.unit_number, robot)
     local squad = storage.squads[robot.squad_key]
     if squad then
@@ -673,6 +675,7 @@ on_event("on_entity_died", function(event)
 end)
 script.on_event(defines.events.on_post_entity_died, wrecks.after_death, {
   {filter = "type", type = "unit"}, {filter = "type", type = "container"},
+  {filter = "type", type = "combat-robot"},
 })
 on_event("on_surface_deleted", function(event)
   storage.debris[event.surface_index] = nil

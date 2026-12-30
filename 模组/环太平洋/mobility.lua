@@ -77,11 +77,12 @@ function mobility.stop(robot, reset)
   local unit = robot.entity
   if reset then
     -- 旧档里的 speed 可能仍是上一版的数值，按实体原有底盘等级恢复。
-    local level = tonumber(unit.name:match("%-c(%d+)$")) or 0
+    local level = tonumber(unit.name:match("%-c(%d+)")) or 0
     robot.cruise = upgrades.stats(robot.type, balance[robot.type], 0, level).speed
     robot.phase,robot.role,robot.intercept,robot.lane = 0,nil,nil,nil
     robot.station,robot.exhausted,robot.yielded,robot.crowded,robot.wide=nil,nil,nil,nil,nil
   end
+  if robot.flight and robot.flight.airborne then return end
   if not reset and not robot.nav then return end
   cancel(robot)
   robot.last_pos, robot.braced, robot.release_at, robot.throttle = nil, nil, nil, nil

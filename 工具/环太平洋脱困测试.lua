@@ -12,13 +12,18 @@ local encounter=require("encounter")
 local function p(x,y) return {x=x,y=y or 0} end
 local function box(x,y,u,v) return {left_top=p(x,y),right_bottom=p(u,v)} end
 local proto={collision_box=box(-.5,-.5,.5,.5),collision_mask={layers={player=true}}}
-prototypes={entity=setmetatable({},{__index=function() return proto end})}
 local enemy,friend={},{}
 local force={get_friend=function(f) return f==friend end,get_cease_fire=function() return false end}
 game={forces={force,friend,enemy}}
 local surface={index=1}
 local entities,tiles,threats,blocked,orders,requests,sounds,team,nest
+local sim=dofile("工具/环太平洋飞行模拟.lua")(surface,proto,function(e,c) e.order=c orders=orders+1 end)
+local function step(tick)
+  sim.step()
+  flight.step(tick)
+end
 local function reset()
+  sim.pulses,sim.reject,sim.paved={},false,nil
   entities,tiles,threats,blocked,orders,requests,sounds={},{},0,false,0,0,{}
   storage={paths={},robots={},moving={},flights={},squads={}}
   nest={position=p(200),unit_number=888,valid=true,type="unit-spawner",force=enemy,surface=surface,health=300}
@@ -58,13 +63,7 @@ local function unit(id,x,kind)
   local e={unit_number=id,position=p(x),name="pacific-rim-"..kind.."-mech-w4-c4",valid=true,
     force=force,surface=surface,quality="rare",health=119,prototype=proto,commandable={}}
   e.commandable.set_command=function(c) e.order=c orders=orders+1 end
-  e.teleport=function(to,s,raise,snap,check)
-    assert(not s and not raise and not snap and check==1)
-    if e.reject then return false end
-    e.position=to
-    e.transfers=(e.transfers or 0)+1
-    return true
-  end
+  sim.attach(e)
   local r={type=kind,entity=e,squad_key=1,report={kills=8}}
   team.members[id],storage.robots[id]=true,r
   team.leader=team.leader or e
@@ -72,7 +71,7 @@ local function unit(id,x,kind)
   return r
 end
 local function march(tick)
-  flight.step(tick)
+  step(tick)
   if tick%15==0 then
     formation.march(team,tick)
     for key in pairs(storage.paths) do mobility.finished{id=key,tick=tick} end
@@ -130,8 +129,12 @@ for _,kind in ipairs({"gpt","claude","deepseek"}) do
   local finish=f.start+f.windup+f.duration
   for t=1,finish-1 do
     march(t)
-    assert(e.position.x==0 and not r.nav)
+    assert(not r.nav)
     if t>=f.windup then
+      assert(not e.valid and r.entity.type=="combat-robot")
+      assert(storage.robots[r.entity.unit_number]==r and not storage.robots[e.unit_number])
+      assert(f.layers.body.target.x==r.entity.position.x)
+      assert(f.position.x==r.entity.position.x and f.position.y==r.entity.position.y)
       local frame=t-f.windup
       local pose=math.floor(31*math.min(frame,f.duration-1-frame,f.half-1)/(f.half-1)+.5)
       assert(f.layers.body.animation_frame==pose)
@@ -140,33 +143,40 @@ for _,kind in ipairs({"gpt","claude","deepseek"}) do
     end
   end
   for t=finish,math.ceil(finish/15)*15 do march(t) end
-  assert(not r.flight and not next(storage.flights) and e.position==expected and e.transfers==1)
-  assert(r.entity==e and e.health==119 and e.quality=="rare" and r.report.kills==8)
+  assert(not r.flight and not next(storage.flights) and math.abs(r.entity.position.x-expected.x)<.006)
+  assert(#sim.pulses==4 and sim.pulses[1].name:find("ignition") and sim.pulses[4].name:find("soil"))
+  assert(r.entity.name==e.name and r.entity.health==119 and r.entity.quality=="rare" and r.report.kills==8)
   assert(r.nav and r.nav.target==nest and r.jump_after==finish+6 and not f.layers.body.valid)
   assert(#sounds==2 and sounds[1]=="pacific-rim-jump-lift" and sounds[2]=="pacific-rim-jump-land")
 end
-print("通过：三机型独立脱困、短跳逐帧姿态和投影、起降双音效、原实体落地归队")
+print("通过：三机型独立脱困、短跳逐帧姿态和投影、起降双音效、空中实体和地面实体同位置交接")
 
-for _,cause in ipairs({"敌群","受伤","战斗","墙","被占","传送失败","失效","升级","目标消失"}) do
+for _,cause in ipairs({"受伤","战斗","墙","被占","创建失败","失效","升级","目标消失"}) do
   local r=jam("claude")
   local f=r.flight
-  -- 最后一次改降检查后发生变化，必须靠触地复查中止。
-  local mid=f.start+f.windup+f.duration-f.half-1
+  sim.paved={{name="concrete"}}
+  local mid=f.start+f.windup+f.duration-f.half
   for t=1,mid do march(t) end
-  if cause=="敌群" then threats=1
-  elseif cause=="受伤" then r.combat_until=1050
-  elseif cause=="战斗" then r.engaged=true
+  assert(sim.pulses[3].name:find("paving"))
+  local air=r.entity
+  if cause=="受伤" then air.health=67 flight.cancel(r)
+  elseif cause=="战斗" then r.engaged=true flight.cancel(r,{target=nest,role="cover"})
   elseif cause=="墙" then prison(f.to.x,f.to.y,2)
   elseif cause=="被占" then blocked=true
-  elseif cause=="传送失败" then r.entity.reject=true
-  elseif cause=="失效" then r.entity.valid=false
-  elseif cause=="升级" then flight.reset()
+  elseif cause=="创建失败" then sim.reject=true
+  elseif cause=="失效" then air.valid=false
+  elseif cause=="升级" then flight.reset() flight.restore(r,mid)
   else nest.valid=false end
-  for t=mid+1,f.start+f.windup+f.duration do flight.step(t) end
-  assert(not r.flight and not next(storage.flights) and not r.entity.transfers,cause)
-  assert(#sounds==1 and not f.layers.fire.valid and not f.wash.valid)
+  for t=mid+1,mid+300 do
+    if t==mid+22 then blocked,sim.reject=false,false end
+    step(t)
+  end
+  assert(not r.flight and not next(storage.flights) and not air.valid,cause)
+  assert(not f.layers.fire.valid and #sounds==(cause=="失效" and 1 or 2),cause)
+  if cause=="受伤" then assert(r.entity.health==67) end
+  if cause=="战斗" then assert(r.nav and r.nav.attack and r.nav.target==nest) end
 end
-print("通过：敌人靠近、受击、交火、落点突变、引擎拒绝、实体失效、升级与目标消失均可中断且无残影")
+print("通过：空中受击、接敌、改降、创建失败重试、失效、配置重建与目标消失均无残影")
 
 reset()
 local r=unit(1,0,"gpt")
@@ -227,8 +237,8 @@ end
 local left,right=a.flight.to,b2.flight.to
 assert((left.x-right.x)^2+(left.y-right.y)^2>=6.25)
 local until_tick=300+a.flight.windup+math.max(a.flight.duration,b2.flight.duration)
-for tick=301,until_tick do flight.step(tick) end
-assert(a.entity.transfers==1 and b2.entity.transfers==1)
+for tick=301,until_tick do step(tick) end
+assert(a.entity.type=="unit" and b2.entity.type=="unit" and not a.flight and not b2.flight)
 a.watch={detached=true,rounds=2,obstructed=0}
 wall(a.entity.position.x+1,-12,a.entity.position.x+2,12)
 assert(not flight.try(a,team,until_tick+1,nest.position))
@@ -291,7 +301,7 @@ for tick=0,15 do
   end
 end
 local long=assert(r.flight)
-assert(long.to.x>=132 and long.to.x<=134 and long.duration==math.ceil(long.distance/.16)+32 and long.wash.time_to_live>long.duration)
+assert(long.to.x>=132 and long.to.x<=134 and long.duration==math.ceil(long.distance/.16)+32 and not long.wash)
 local end_tick=long.start+long.windup+long.duration
 local last_x=0
 for tick=16,end_tick-1 do
@@ -305,9 +315,9 @@ for tick=16,end_tick-1 do
     last_x=body.target.x
   end
 end
-assert(long.wash.animation_speed==1 and not r.entity.transfers)
+assert(r.entity.type=="combat-robot" and math.abs(r.entity.position.x-long.to.x)<.006)
 march(end_tick)
-assert(r.entity.position==long.to and r.entity.transfers==1 and not r.flight and not next(storage.flights))
+assert(math.abs(r.entity.position.x-long.to.x)<.006 and r.entity.type=="unit" and not r.flight and not next(storage.flights))
 print(("通过：连续水面 130 格，跨帧探测后在对岸 %.1f 格落地，飞行 %d tick，姿态、喷焰、阴影同步"):format(long.to.x,long.duration))
 
 -- 树石必须在真实足底走廊中，且只有可摧毁的中立自然物能受到碾压。
@@ -377,11 +387,11 @@ surface.can_place_entity=function(q)
   if q.position.x==original.x and q.position.y==original.y then return false end
   return available(q)
 end
-for tick=61,course.start+course.windup+course.duration do flight.step(tick) end
+for tick=61,course.start+course.windup+course.duration+120 do step(tick) end
 surface.can_place_entity=available
-assert(course.turn and r.entity.transfers==1 and r.entity.position==course.to)
+assert(course.turn and not r.flight and (r.entity.position.x-course.to.x)^2+(r.entity.position.y-course.to.y)^2<.006^2)
 assert(course.to.x~=original.x or course.to.y~=original.y)
-print("通过：跨水途中临时占位，下降前改降并只在最终落脚时转移一次")
+print("通过：跨水途中临时占位，下降前转向并沿连续航线改降")
 
 reset()
 local own=unit(1,0,"gpt")
@@ -396,3 +406,41 @@ neighbor.squad_key,neighbor.nav=1,{cursor=1,waypoints={p(8)}}
 _,cost=require("navigation").terrain(own.entity,p(0),20,43)
 assert(cost[12])
 print("通过：他队只占实际位置，同队才预估未来路径")
+
+-- 旧版只有投影和起点实体。配置变更后应保留原机甲，清掉所有遗留图层。
+reset()
+r=unit(1,0,"gpt")
+local old={id=1,layers={body=render{surface=surface,target=p(8),time_to_live=72}},
+  wash=render{surface=surface,target=p(0),time_to_live=120}}
+r.flight,storage.flights[1]=old,old
+flight.reset()
+flight.restore(r,300)
+assert(not r.flight and not old.layers.body.valid and not old.wash.valid)
+assert(r.entity.valid and r.entity.position.x==0 and r.entity.health==119)
+print("通过：旧版起跳投影与烟幕安全清理，起点机甲保留")
+
+-- 模拟丢失航段登记的空中实体。不能留下无形机器人或在墙内直接创建地面机甲。
+r=jam("gpt")
+for tick=1,11 do march(tick) end
+local orphan=r.entity
+flight.remove(r)
+flight.restore(r,12)
+assert(r.flight and r.flight.airborne and orphan==r.entity)
+for tick=12,300 do step(tick) end
+assert(not orphan.valid and not r.flight and r.entity.type=="unit" and ground.recheck(r.entity,r.entity.position))
+print("通过：空中任务丢失时原位接管并安全着陆")
+
+-- 单次航程超过原生战斗机器人默认寿命，飞行途中不能替换实体续航。
+reset()
+r=unit(1,0,"deepseek")
+nest.position=p(1000)
+for x=1,620 do tiles[#tiles+1]={position=p(x)} end
+for tick=0,100 do march(tick) end
+local air=r.entity
+assert(r.flight and r.flight.duration>3600 and air.type=="combat-robot")
+for tick=101,4200 do
+  step(tick)
+  if r.flight then assert(r.entity==air and air.valid) end
+end
+assert(not r.flight and not air.valid and r.entity.position.x>621)
+print("通过：620 格跨水飞行超过一分钟，同一空中实体全程有效")

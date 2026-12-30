@@ -126,11 +126,15 @@ do
       end
     end
   end
-  sheet(data.raw.animation[prefix.."jump-wash"],14)
+  assert(not data.raw.animation[prefix.."jump-wash"])
+  for _,name in ipairs({"vapor","dust","grit","haze"}) do
+    local plume=data.raw["trivial-smoke"][prefix.."jump-"..name]
+    assert(plume.duration<=75 and plume.fade_away_duration>0 and plume.start_scale<plume.end_scale)
+  end
   sheet(data.raw.animation[prefix.."jump-impact"],6)
   sheet(data.raw.animation[prefix.."jump-exhaust"],8)
-  assert(count==75)
-  print("通过：三机型 64 个方向的起降动作、投影、发光、尾流和落地共 75 张图集")
+  assert(count==74)
+  print("通过：三机型 64 个方向的起降动作、投影、发光、尾流和落地共 74 张图集")
 end
 local unlocked = {}
 for _, name in ipairs({"pacific-rim", prefix .. "claude", prefix .. "deepseek"}) do
@@ -207,6 +211,10 @@ for weapon = 0, 4 do
     for _, model in ipairs(models) do
       local unit = assert(data.raw.unit[upgrades.name(model, w, c)])
       local base = data.raw.unit[upgrades.name(model, 0, 0)]
+      local air=assert(data.raw["combat-robot"][unit.name.."-air"])
+      assert(air.hidden and air.max_health==unit.max_health and air.corpse==unit.corpse)
+      assert(air.attack_parameters.range==0 and air.speed==0 and not air.follows_player)
+      assert(air.resistances[1].percent==unit.resistances[1].percent and air.healing_per_tick==0)
       assert(unit.steering.force_unit_fuzzy_goto_behavior)
       assert(unit.steering.move.radius < 1 and unit.steering.move.separation_force > 0)
       if model ~= "gpt" then assert(unit.ai_settings.strafe_settings.max_distance == unit.attack_parameters.range) end

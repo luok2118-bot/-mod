@@ -9,13 +9,14 @@ for _, kind in ipairs({"gpt", "claude", "deepseek"}) do
     for c = 0, #upgrades.branches[2] do
       local name = upgrades.name(kind, w, c)
       recovery.names[#recovery.names + 1] = name
-      recovery.models[name] = kind
+      recovery.names[#recovery.names + 1] = name.."-air"
+      recovery.models[name], recovery.models[name.."-air"] = kind, kind
     end
   end
 end
 
 function recovery.scan(surface)
-  for _, entity in pairs(surface.find_entities_filtered{name = recovery.names, type = "unit"}) do
+  for _, entity in pairs(surface.find_entities_filtered{name = recovery.names}) do
     if entity.valid and recovery.models[entity.name] and entity.unit_number then
       local id = entity.unit_number
       local robot = storage.robots[id] or {}
@@ -79,7 +80,7 @@ local function roster(robots, squads)
     local e = robot.entity
     if e and e.valid and e.unit_number == id and recovery.models[e.name] then
       robot.type = recovery.models[e.name]
-      unlink(e.commandable.parent_group, seen)
+      if e.commandable then unlink(e.commandable.parent_group, seen) end
     else
       robots[id] = nil
     end

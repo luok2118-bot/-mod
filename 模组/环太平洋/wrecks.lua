@@ -10,7 +10,7 @@ end
 models["pacific-rim-frontline"] = "frontline"
 
 function wrecks.after_death(event)
-  local kind = models[event.prototype.name]
+  local kind = models[(event.prototype.name:gsub("%-air$",""))]
   if not kind then return end
   local id, tick = event.surface_index, event.tick
   local surface = game.surfaces[id]

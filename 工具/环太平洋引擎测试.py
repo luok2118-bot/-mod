@@ -14,8 +14,12 @@ import 工作台
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compare", type=Path, help="旧版模组源码目录，仅报告结果")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--flight", action="store_true", help="测试跨水飞行、敌方机枪炮塔命中和改降")
+    mode.add_argument("--compare", type=Path, help="旧版模组源码目录，仅报告结果")
     args = parser.parse_args()
+    script = Path(__file__).with_name("环太平洋飞行测试.lua") if args.flight else Path(__file__).with_suffix(".lua")
+    ticks = "1700" if args.flight else "3900"
     source = args.compare or ROOT / "模组" / "环太平洋"
     info = 工作台.metadata(source)
     game = 工作台.executable()
@@ -37,18 +41,18 @@ def main():
         (mods / "mod-list.json").write_text(json.dumps({"mods": enabled}), encoding="utf-8")
         # 仅临时副本调用模组的出仓入口，不添加发布版控制台命令。
         with (copy / "control.lua").open("a", encoding="utf-8") as control:
-            control.write("\n" + Path(__file__).with_suffix(".lua").read_text(encoding="utf-8"))
+            control.write("\n" + script.read_text(encoding="utf-8"))
         save = work / "test.zip"
         cmd = [game, "--config", config, "--mod-directory", mods]
         for options in (["--create", save, "--map-gen-seed", "2052"],
-                        ["--benchmark", save, "--benchmark-runs", "1", "--benchmark-ticks", "3900"]):
+                        ["--benchmark", save, "--benchmark-runs", "1", "--benchmark-ticks", ticks]):
             proc = subprocess.run(cmd + options, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             if proc.returncode:
                 raise RuntimeError(proc.stdout.decode("utf-8", errors="replace")[-2400:])
         text = (work / "script-output" / "result.txt").read_text(encoding="utf-8")
         print(text)
         if not args.compare and "未通过" in text:
-            raise ValueError("行军或协同交战验证未通过")
+            raise ValueError("机甲引擎测试未通过")
 
 
 if __name__ == "__main__":

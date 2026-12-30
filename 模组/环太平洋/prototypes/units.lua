@@ -80,14 +80,32 @@ local function mech(model, attack, collision_half, weapon, chassis)
   }
 end
 
--- 共用碰撞、残骸、贴图和声音。保留原版编号，使旧存档中的实体不需要重建。
+-- 以原生飞行实体承载位移、仇恨和伤害。只在落地后恢复地面武器，避免
+-- 战斗机器人自行索敌。动作、投影、双脚喷焰由 flight.lua 按真实位置挂接。
+local blank = {filename="__core__/graphics/empty.png", width=1, height=1, direction_count=1}
+local function register(unit)
+  local air = {
+    type="combat-robot", name=unit.name.."-air", hidden=true,
+    localised_name=unit.localised_name or {"entity-name."..unit.name},
+    icon=unit.icon, icon_size=unit.icon_size,
+    flags={"placeable-player","player-creation","placeable-off-grid","not-flammable","not-repairable"},
+    max_health=unit.max_health, resistances=table.deepcopy(unit.resistances), healing_per_tick=0,
+    corpse=unit.corpse, random_corpse_variation=true, is_military_target=true,
+    collision_box={{0,0},{0,0}}, collision_mask={layers={}},
+    selection_box={{-1.05,-5.4},{1.05,.35}},
+    speed=0, friction=0, follows_player=false, time_to_live=3600,
+    idle=blank, in_motion=blank, shadow_idle=blank, shadow_in_motion=blank,
+    attack_parameters={type="projectile", ammo_category="bullet", cooldown=60, range=0,
+      ammo_type={action={type="direct", action_delivery={type="instant"}}}},
+  }
+  data:extend({unit,air})
+end
+
 for weapon = 0, #upgrades.branches[1] do
   for chassis = 0, #upgrades.branches[2] do
-    data:extend({
-      mech("gpt", table.deepcopy(data.raw.unit["medium-biter"].attack_parameters), 0.5, weapon, chassis),
-      mech("claude", gun_attack("submachine-gun", "firearm-magazine"), 0.4, weapon, chassis),
-      mech("deepseek", gun_attack("rocket-launcher", "rocket"), 0.4, weapon, chassis),
-    })
+    register(mech("gpt", table.deepcopy(data.raw.unit["medium-biter"].attack_parameters), 0.5, weapon, chassis))
+    register(mech("claude", gun_attack("submachine-gun", "firearm-magazine"), 0.4, weapon, chassis))
+    register(mech("deepseek", gun_attack("rocket-launcher", "rocket"), 0.4, weapon, chassis))
   end
 end
 

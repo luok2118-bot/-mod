@@ -12,8 +12,8 @@ float cloud(float x,float y){
     return (noise(i,j)*(1-u)+noise(i+1,j)*u)*(1-v)+(noise(i,j+1)*(1-u)+noise(i+1,j+1)*u)*v;
 }
 struct Ball{float x,y,r,v;};
-void bake(const string &path,bool lift){
-    int w=240,h=192,n=lift?112:48;
+void bake(const string &path){
+    int w=240,h=192,n=48;
     Sheet sheet(w,h,8,n/8);
     sheet.palette.push_back({});
     for(int a=1;a<=14;a++)for(int i=0;i<17;i++){
@@ -25,13 +25,13 @@ void bake(const string &path,bool lift){
     #pragma omp parallel for schedule(dynamic) reduction(+:clipped)
     for(int t=0;t<n;t++){
         vector<Ball> balls;
-        float ramp=lift?smooth(t/11.f):1.f,fade=1-smooth((t-(lift?76:12))/(lift?35.f:35.f));
+        float fade=1-smooth((t-12)/35.f);
         for(int j=0;j<44;j++){
-            float a=2.4f*j,r=noise(j,2),v=noise(j,9),age=sat((t-r*5.f)/(lift?20.f:25.f));
-            float d=(lift?64.f:86.f)*(1-pow(1-age,3.f))*(.4f+.55f*r);
-            float dz=(lift?-15:-18)*age+(lift?0.f:25.f);
+            float a=2.4f*j,r=noise(j,2),v=noise(j,9),age=sat((t-r*5.f)/25.f);
+            float d=86.f*(1-pow(1-age,3.f))*(.4f+.55f*r);
+            float dz=-18*age+25.f;
             balls.push_back({cos(a)*d,sin(a)*d*.54f+dz+sin(.067f*t+j)*4,
-                (12+v*(lift?25:15))*(.23f+.77f*sqrt(age)),age*(1-.26f*r)});
+                (12+v*15)*(.23f+.77f*sqrt(age)),age*(1-.26f*r)});
         }
         Picture image(w,h);
         for(int j=0;j<h;j++)for(int i=0;i<w;i++){
@@ -49,13 +49,12 @@ void bake(const string &path,bool lift){
                 depth+=d;
                 shade+=d*(.54f-dy*.27f-dx*.13f);
             }
-            float body=lift?smooth((1.14f-x*x/4700-y*y/4150+(f-.5f)*.32f)*4)*ramp:0;
-            float light=(shade+.53f)/(depth+1)+(f-.55f)*.83f-.14f*body;
-            float a=fade*max(body,sat(depth*1.12f)*(lift?.87f:.78f))*smooth((1.36f-u)*3.5f);
+            float light=(shade+.53f)/(depth+1)+(f-.55f)*.83f;
+            float a=fade*sat(depth*1.12f)*.78f*smooth((1.36f-u)*3.5f);
             image(i,j)={bytef(16*sat(light)),0,0,bytef(14*a)};
         }
         for(int j=0;j<115;j++){
-            float u=t*.035f-noise(j,4)*(lift?.9f:.25f);
+            float u=t*.035f-noise(j,4)*.25f;
             if(u<0||u>1)continue;
             float a=2.4f*j,d=(25+85*noise(j,6))*u;
             float z=u*(1-u)*140*noise(j,7);
@@ -68,10 +67,10 @@ void bake(const string &path,bool lift){
         sheet.put(image,t,[](RGBA c){return c.g?239+c.r:1+17*(c.a-1)+c.r;});
     }
     if(clipped)throw runtime_error("尘云边缘裁切");
-    sheet.save(path+(lift?"/jump-wash.png":"/jump-impact.png"));
+    sheet.save(path+"/jump-impact.png");
 }
 }
-void dust(const string& path){for(bool lift:{false,true})exhaust::bake(path,lift);}
+void dust(const string& path){exhaust::bake(path);}
 
 // 每个喷口附挂一束燃气与炽热颗粒。位移由运行时的踝部三维投影驱动。
 void jet(const string& path){

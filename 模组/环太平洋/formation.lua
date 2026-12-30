@@ -594,7 +594,7 @@ function formation.march(squad, tick)
       mobility.pursue(guide,target,tick,pace)
     end
   end
-  -- 原实体在着陆前不改变坐标，长航段不能误触防御和清剿模式的行军超时。
+  -- 长航段与改降期间不能误触防御和清剿模式的行军超时。
   if airborne*2>=#f.slots then squad.progress_tick=tick end
   return near, remaining, closest
 end

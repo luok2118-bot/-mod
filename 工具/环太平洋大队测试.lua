@@ -38,7 +38,7 @@ surface.entity_prototype_collides=function(_,q)
   if withAllies then
     for _,r in ipairs(units) do
       local a=r.entity.position
-      if math.abs(a.x-q.x)<1 and math.abs(a.y-q.y)<1 then return true end
+      if r.entity.type=="unit" and math.abs(a.x-q.x)<1 and math.abs(a.y-q.y)<1 then return true end
     end
   end
   return false
@@ -71,11 +71,18 @@ local function render(q)
   return q
 end
 rendering={draw_animation=render,draw_light=render}
+local sim=dofile("工具/环太平洋飞行模拟.lua")(surface,proto,function(e,c)
+  stats.orders=stats.orders+1
+  e.commandable.command=c
+end,function(e)
+  assert(not blocked(e.position))
+  stats.ground=stats.ground+1
+end)
 local function reset(count,goal,model)
   game.tick=0
   storage={paths={},robots={},moving={},flights={},squads={}}
   stats={waves=0,scans=0,requests=0,orders=0,peak=0,total=0,flown=0,air=0,ground=0}
-  objects,bugs,units,withAllies,water={},{},storage.robots,false,nil
+  objects,bugs,units,withAllies,water={},{},{},false,nil
   target={unit_number=909,valid=true,health=2000,position=p(goal or 300),surface=surface,type="unit-spawner",force=enemy}
   squad={members={},target=target,zone={mode=5,revision=1},revision=1,progress_tick=0}
   storage.squads[1]=squad
@@ -84,17 +91,18 @@ local function reset(count,goal,model)
     local e={unit_number=i,valid=true,type="unit",force=force,name="pacific-rim-"..kind.."-mech",health=300,max_health=300,
       position=p(-math.floor((i-1)/6)*2.5,((i-1)%6-2.5)*2.5),surface=surface,commandable={},prototype=proto}
     local r={entity=e,type=kind,squad_key=1}
-    units[i],squad.members[i]=r,true
+    units[i],storage.robots[i],squad.members[i]=r,r,true
+    sim.attach(e)
     e.commandable.set_command=function(c)
       stats.orders=stats.orders+1
       e.commandable.command=c
     end
-    e.teleport=function(q)
+    if old then e.teleport=function(q)
       assert(not blocked(q))
       e.position=q
       stats.ground=stats.ground+1
       return true
-    end
+    end end
     mobility.stop(r,true)
   end
   squad.leader=units[1].entity
@@ -102,6 +110,7 @@ end
 local function tick(t,freeze,sway)
   game.tick=t
   local before=os.clock()
+  sim.step()
   flight.step(t)
   if mobility.work then mobility.work(t) end
   if t%15==0 then
@@ -232,7 +241,7 @@ if heading_mode then
 
   reset(30,320)
   tick(0)
-  local guide=units[squad.formation.guide]
+  local guide=storage.robots[squad.formation.guide]
   local original=guide.entity.commandable.command
   assert(original.pathfind_flags.prefer_straight_paths and original.destination.x>38)
   wall(20,-30,22,30)
@@ -254,7 +263,7 @@ if heading_mode then
 
   reset(10,320)
   tick(0,true)
-  local pilot=units[squad.formation.guide]
+  local pilot=storage.robots[squad.formation.guide]
   local origin=pilot.entity.position
   for t=15,135,15 do
     pilot.entity.position=p(origin.x,origin.y+(t%30==0 and 0 or .6))
@@ -298,12 +307,12 @@ local function race(label,count,limit,waves,layout)
   for t=0,12000 do
     tick(t)
     if waves==7 and stats.wave==t then
-      guide=guide or squad.formation.guide
-      check(squad.formation.guide==guide,"领队状态良好时连续越障不应反复换列")
+      guide=guide or storage.robots[squad.formation.guide]
+      check(storage.robots[squad.formation.guide]==guide,"领队状态良好时连续越障不应反复换列")
     end
     local n=0
     for _,r in ipairs(units) do
-      check(r.entity.speed<=r.cruise+1e-9,"行军速度超出底盘上限")
+      check(r.flight and r.flight.airborne or r.entity.speed<=r.cruise+1e-9,"行军速度超出底盘上限")
       if r.entity.position.x>=240 then n=n+1 end
       if not r.flight and r.entity.commandable.command.type==defines.command.stop then stops=stops+1 end
     end
@@ -452,12 +461,14 @@ local attacker={valid=true,unit_number=501,position=p(1),health=500,
   name="big-biter",type="unit",force=enemy,surface=surface}
 bugs={attacker}
 encounter.hit(squad,units[10],attacker,11,hostile)
+assert(units[10].flight.interrupted and units[10].flight.order.target==attacker)
+for t=11,220 do tick(t) end
 assert(not next(storage.flights) and units[10].nav.fight)
 for i,r in ipairs(units) do
   encounter.hit(squad,r,attacker,11,hostile)
   assert(not r.flight and r.nav.attack and r.nav.target==attacker)
 end
-print("通过：整队起飞排除最近受伤者，空中遇袭全组取消越障并保持攻击")
+print("通过：整队起飞排除最近受伤者，空中遇袭安全降落后立即保持攻击")
 
 reset(30,320,"deepseek")
 water={4,20}

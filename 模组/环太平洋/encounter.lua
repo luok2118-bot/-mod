@@ -211,7 +211,7 @@ end
 
 -- 本地战斗始终由攻击指令驱动，护卫、换敌和协射不能降级成移动。
 local function issue(robot,order,tick)
-  flight.cancel(robot)
+  if flight.cancel(robot,order) then return end
   robot.watch,robot.combat_until=nil,tick+300
   robot.crossing,robot.clearing,robot.stranded=nil,nil,nil
   robot.intercept,robot.yielded=order.intercept,nil

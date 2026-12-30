@@ -1,4 +1,5 @@
--- 只跨越真实障碍，空中时间由实际航程决定。保留原实体、受击判定和战报，直到触地复查通过才提交位置。
+-- 只为真实障碍起飞。引擎按速度推进 combat-robot，机身、灯、喷流和投影都跟随实体。
+local airframe = require("airframe")
 local ground = require("ground")
 local mobility = require("mobility")
 local damage = require("damage")
@@ -37,37 +38,58 @@ local function cloud(e,name,pos,duration)
     target=pos,animation_frame=0,animation_speed=1,time_to_live=duration}
 end
 
+local function facing(f,model,dir)
+  local heading=dir*math.pi/32
+  local angle=(math.atan2 or math.atan)(math.sin(heading)*.64,math.cos(heading))
+  f.heading,f.name=dir/64,prefix..model.."-"..dir
+  f.cos,f.sin=math.cos(angle),math.sin(angle)
+  for _,k in ipairs({"body","shadow","fire"}) do
+    local obj=f.layers[k]
+    if obj and obj.valid then obj.destroy() end
+  end
+end
+
+local function burst(f,e,ignition,foot)
+  for _,side in ipairs(foot and {foot} or {-1,1}) do
+    local a,b=side*f.ankle,-side*4-5
+    local q={x=f.from.x+(f.cos*a+f.sin*b)*.75/32,
+      y=f.from.y+.64*(f.sin*a-f.cos*b)*.75/32}
+    local effect="ignition"
+    if not ignition then
+      local tile=e.surface.get_tile(q)
+      if tile.prototype.fluid then effect="mist"
+      elseif tile.prototype.items_to_place_this and tile.name~="landfill" then effect="paving"
+      else effect="soil" end
+    end
+    e.surface.create_entity{name=prefix..effect,position=q,snap_to_grid=false}
+  end
+end
+
 local function draw(f,e,frame)
   local finish=f.duration-1-frame
   local half=f.half
-  local ramp=math.min(frame,finish,half-1)
-  local v=ramp/(half-1)
-  local h=math.min(3.6,2.1+.065*f.distance)*v*(2-v)
-  -- 以实际航程重采样 32 个起降姿态。短跳缩短蹬地和收腿时间，长途保留巡航。
-  local t=(frame-ramp+.5*ramp*v)/(f.duration-half)
-  if finish<half-1 then t=1-.5*finish*v/(f.duration-half) end
+  local v=min(1,(frame+f.rise)/(half-1),max(0,finish)/(half-1))
+  if f.hold then v=min(1,(f.lift or 0)+1/(half-1)) end
+  local h=min(3.6,2.1+.065*f.distance)*v*(2-v)
+  f.lift=v
   local pose=math.floor(31*v+.5)
   if frame>=half and finish>=half then
     local span=f.duration-2*half+1
     local cycles=math.floor(span/40+.5)
     pose=31-math.floor(1.5*(1-math.cos(2*math.pi*cycles*(frame-half+1)/span))+.5)
   end
-  local x,y = f.from.x+f.dx*t, f.from.y+f.dy*t
-  if f.turn then
-    local a=min(1,max(0,(frame-f.turn.frame)/half))
-    local w=a*a*(3-2*a)
-    x,y=x+f.turn.x*w,y+f.turn.y*w
-  end
+  local x,y=e.position.x,e.position.y
   f.position={x=x,y=y}
-  local pos = {x=x,y=y-h}
+  local pos={x=x,y=y-h}
+  f.jet=((f.jet or -1)+1)%64
   local function layer(key,suffix,point,level,stream)
     local obj = f.layers[key]
-    local index = stream and frame%64 or pose
+    local index = stream and f.jet or pose
     if obj and obj.valid then
       obj.target, obj.animation_frame = point,index
     else
       obj=rendering.draw_animation{surface=e.surface,animation=stream and prefix.."exhaust" or f.name..suffix,target=point,
-        render_layer=level,animation_frame=index,animation_speed=0,time_to_live=f.duration+2}
+        render_layer=level,animation_frame=index,animation_speed=0,time_to_live=max(60,finish+4)}
       f.layers[key]=obj
     end
     return obj
@@ -92,14 +114,14 @@ local function draw(f,e,frame)
   if light and light.valid then
     light.target,light.intensity={x=x,y=y},.76-.16*h+.05*math.cos(frame*2.4)
   else
-    f.layers.light=rendering.draw_light{sprite="pacific-rim-pool-light",target=f.from,
-      surface=e.surface,color={r=1,g=.5,b=.16},intensity=.82,scale=.62,time_to_live=f.duration+2}
+    f.layers.light=rendering.draw_light{sprite="pacific-rim-pool-light",target=f.position,
+      surface=e.surface,color={r=1,g=.5,b=.16},intensity=.82,scale=.62,time_to_live=max(60,finish+4)}
   end
 end
 
 local function clear(id,robot,f,landed)
   for _,obj in pairs(f.layers) do if obj.valid then obj.destroy() end end
-  if not landed and f.wash and f.wash.valid then f.wash.destroy() end
+  if f.wash and f.wash.valid then f.wash.destroy() end
   storage.flights[id]=nil
   if robot then
     robot.flight,robot.next_visual,robot.watch=nil,0,nil
@@ -107,14 +129,45 @@ local function clear(id,robot,f,landed)
   end
 end
 
-function flight.cancel(robot)
+function flight.remove(robot)
   local f=robot.flight
   if f then clear(f.id,robot,f,false) end
 end
 
+-- 蹬地前可以取消。离地后先在可站立处降落，记住最新的战斗命令。
+function flight.cancel(robot,order)
+  local f=robot.flight
+  if not f then return end
+  if f.airborne then
+    f.interrupted=true
+    if order then f.order={target=order.target,role=order.role} end
+    return true
+  end
+  flight.remove(robot)
+end
+
 function flight.reset()
-  for id,f in pairs(storage.flights or {}) do clear(id,storage.robots[id],f,false) end
-  storage.flights={}
+  storage.flights=storage.flights or {}
+  for id,f in pairs(storage.flights) do
+    local r=storage.robots[id]
+    -- 旧版飞行只有投影，原机甲仍在起点。新版配置重建保留真实航段和速度。
+    if not (f.airborne and r and r.entity.valid and r.entity.type=="combat-robot") then
+      clear(id,r,f,false)
+    end
+  end
+end
+
+-- 旧档接管时即使飞行记录已丢失，也要把孤立的空中实体引导到就近合法地面。
+function flight.restore(robot,tick)
+  local e=robot.entity
+  local id=e.unit_number
+  robot.flight=storage.flights[id]
+  if robot.flight or e.type~="combat-robot" then return end
+  local f={id=id,from=e.position,to=e.position,start=tick,surface=e.surface.index,
+    ground=e.name:gsub("%-air$",""),airborne=true,interrupted=true,windup=0,half=HALF,
+    duration=2*HALF,rise=HALF-1,distance=0,layers={},ankle=robot.type=="gpt" and 25 or 23}
+  facing(f,robot.type,math.floor(e.orientation*64+.5)%64)
+  robot.flight,storage.flights[id]=f,f
 end
 
 -- 落点由有效航段本身持有。取消、死亡或读档重建时无须清理第二份预约表。
@@ -160,11 +213,6 @@ local function reservations(wave,squad)
   end
 end
 
-local function lift(f,e)
-  f.wash=cloud(e,"wash",f.from,f.duration+48)
-  e.surface.play_sound{path=prefix.."lift",position=f.from}
-end
-
 function flight.try(robot,squad,tick,goal,block,wave,slot,view)
   local e=robot.entity
   local p=e.position
@@ -198,20 +246,20 @@ function flight.try(robot,squad,tick,goal,block,wave,slot,view)
   if wave then wave.reserve(q) end
   local dx,dy=q.x-p.x,q.y-p.y
   local dir=math.floor((math.atan2 or math.atan)(dx,-dy)*32/math.pi+.5)%64
-  local heading=dir*math.pi/32
-  local angle=(math.atan2 or math.atan)(math.sin(heading)*.64,math.cos(heading))
   mobility.stop(robot)
   lighting.clear(robot)
   damage.clear(robot)
   local f={id=e.unit_number,from=p,to=q,start=tick,surface=e.surface.index,target=squad.target,
-    ankle=robot.type=="gpt" and 25 or 23,cos=math.cos(angle),sin=math.sin(angle),
-    dx=dx,dy=dy,distance=math.sqrt(dx*dx+dy*dy),name=prefix..robot.type.."-"..dir,layers={}}
+    ankle=robot.type=="gpt" and 25 or 23,ground=e.name,rise=0,
+    distance=math.sqrt(dx*dx+dy*dy),layers={}}
+  facing(f,robot.type,dir)
   f.half=min(HALF,math.max(14,math.ceil(f.distance*.45)))
   f.duration=math.max(2*f.half,math.ceil(f.distance/.16)+f.half)
   f.horizon,f.windup=horizon,WINDUP
   robot.flight,storage.flights[f.id]=f,f
   robot.jump_after,robot.flight_result=tick+15,"lift"
-  lift(f,e)
+  burst(f,e,true)
+  e.surface.play_sound{path=prefix.."lift",position=p}
   if wave then
     wave.arrivals=wave.arrivals or {}
     wave.arrivals[#wave.arrivals+1]=f
@@ -228,64 +276,198 @@ function flight.synchronize(wave)
   local finish=list[1].duration
   for _,f in ipairs(list) do
     if finish-f.duration>120 then finish=f.duration end
-    if finish>f.duration then
-      f.duration=finish
-      if f.wash.valid then f.wash.time_to_live=finish+48 end
-    end
+    f.duration=finish
   end
 end
 
--- 同帧降落的本队成员共享岸边地形。实际占位、可放置性和起点敌情仍逐台复查。
+-- 对加速、巡航和制动三段积分。每 tick 用实体到落点的真实余量修正
+-- 引擎的亚格取整误差。即使临时改降也不补跳最后一段距离。
+local function progress(f,t)
+  local span=f.duration-f.half
+  local left=f.duration-1-t
+  local ramp=f.half-1
+  if t<ramp then return .5*t*t/ramp/span end
+  if left<ramp then return 1-.5*left*left/ramp/span end
+  return (t-.5*ramp)/span
+end
+
+local function steer(f,e,frame)
+  local p=e.position
+  local dx,dy=f.to.x-p.x,f.to.y-p.y
+  local d=math.sqrt(dx*dx+dy*dy)
+  if d<.006 or f.hold or frame>=f.duration-1 then
+    e.set_movement({1,0},0)
+    return
+  end
+  local now=progress(f,frame)
+  local speed=d*(progress(f,frame+1)-now)/(1-now)
+  e.set_movement({dx,dy},min(.16,speed))
+end
+
+-- 若落点在飞行中被建造占用，先在原岸附近搜索。整圈无解才逐圈外扩。
+-- 检查已生成地块，保留本队间距，每次只查一圈，重新开放的原落点优先。
+local function alternative(squad,f,unit)
+  local base=f.to
+  local radius=f.radius or 1
+  local function test(dx,dy)
+    local q={x=base.x+dx*2.5,y=base.y+dy*2.5}
+    if squad and occupied(squad,f.id,q) then return end
+    local s=unit.surface
+    if s.is_chunk_generated and not s.is_chunk_generated({math.floor(q.x/32),math.floor(q.y/32)}) then return end
+    if ground.recheck(unit,q) then return q end
+  end
+  local best,cost
+  local function consider(x,y)
+    local penalty=x*x+y*y
+    if x*(base.x-f.from.x)+y*(base.y-f.from.y)<-.01 then penalty=penalty+radius^2*3 end
+    if cost and penalty>=cost then return end
+    local q=test(x,y)
+    if q then best,cost=q,penalty end
+  end
+  for n=-radius,radius-1 do
+    consider(n,-radius)
+    consider(radius,n)
+    consider(-n,radius)
+    consider(-radius,-n)
+  end
+  f.radius=radius+1
+  return best
+end
+
+local function divert(f,e,q,tick)
+  local p=e.position
+  local dx,dy=q.x-p.x,q.y-p.y
+  local d=math.sqrt(dx*dx+dy*dy)
+  f.rise=(f.lift or 1)*(f.half-1)
+  f.to,f.start,f.windup=q,tick,0
+  f.duration=max(2*f.half,math.ceil(d/.16)+f.half)
+  f.hold,f.radius,f.turn=nil,nil,true
+  if d>.01 then f.bearing=math.floor((math.atan2 or math.atan)(dx,-dy)*32/math.pi+.5)%64 end
+  for _,obj in pairs(f.layers) do if obj.valid then obj.time_to_live=f.duration+4 end end
+end
+
+local function touchdown(robot,squad,f,tick)
+  local e=airframe.swap(robot,squad,f,false)
+  if not e then return false end
+  clear(f.id,robot,f,true)
+  robot.jump_after,robot.previous_jump,robot.flight_result=tick+COOLDOWN,f.from,"land"
+  robot.phase,robot.last_pos,robot.bypass_until=0,nil,nil
+  robot.stranded,robot.obstacle_at=nil,nil
+  if squad then
+    if squad.formation and squad.formation.guide==f.id then squad.formation=nil end
+    squad.next_audit=0
+  end
+  cloud(e,"impact",e.position,48)
+  e.surface.play_sound{path=prefix.."land",position=e.position}
+  local order=f.order
+  if order and robot.engaged and order.target.valid and order.target.surface==e.surface
+    and order.target.force~=e.force and not e.force.get_friend(order.target.force)
+    and not e.force.get_cease_fire(order.target.force) then
+    mobility.engage(robot,order.target,tick,order.role)
+  end
+  return true
+end
+
+local function advance(f,tick,forces,banks)
+  local id=f.id
+  local robot=storage.robots[id]
+  local squad=robot and storage.squads[robot.squad_key]
+  local e=robot and robot.entity
+  local frame=tick-f.start-f.windup
+  if not (e and e.valid) then clear(id,robot,f,false) return end
+  if not f.airborne then
+    if not (squad and squad.members[id] and squad.target==f.target and e.surface.index==f.surface)
+      or (e.position.x-f.from.x)^2+(e.position.y-f.from.y)^2>.25 or not safe(robot,squad,tick,forces) then
+      clear(id,robot,f,false)
+      return
+    end
+    if frame<0 then return end
+    f.from=e.position
+    e=airframe.swap(robot,squad,f,true)
+    if not e then clear(id,robot,f,false) return end
+    -- 两脚先后蹬地。稍微错开同批机甲的喷流，相同地表也不会整排同时冒烟。
+    f.second_foot=id%2==0 and 1 or -1
+    f.puff_at=tick+2+id%3
+    burst(f,e,false,-f.second_foot)
+  end
+  if f.puff_at and tick>=f.puff_at then
+    burst(f,e,false,f.second_foot)
+    f.puff_at=nil
+  end
+  -- 原生战斗机器人的寿命仅用于清理失管实体，正常飞行无时间上限。
+  if e.time_to_live<1800 then e.time_to_live=3600 end
+  local p=e.position
+  local unit=airframe.footprint(f,e)
+  local function landing(q)
+    local key=squad or f
+    local v=banks[key]
+    if not v or math.abs(v.x-q.x)>v.r-10 or math.abs(v.y-q.y)>v.r-10 then
+      v=ground.view(unit,q,19)
+      banks[key]=v
+    end
+    return ground.recheck(unit,q,v)
+  end
+  if not squad or squad.target~=f.target or not f.target or not f.target.valid
+    or robot.engaged or squad.zone.revision~=squad.revision then f.interrupted=true end
+  -- 受击时脚下能站稳就立即减速下降。在水面或厂房上空则先越过障碍。
+  if f.interrupted and not f.braking and frame<f.duration-f.half and tick>=(f.probe or 0) then
+    f.probe=tick+6
+    if (not squad or not occupied(squad,f.id,p)) and landing(p) then
+      f.braking=true
+      f.to=p
+      f.duration=frame+1+math.ceil((f.lift or 1)*(f.half-1))
+      f.hold=nil
+    end
+  end
+  local finish=f.duration-1-frame
+  if not f.hold and finish==f.half then
+    -- 引擎按 1/256 格量化位移。超长航线可能累计短差，留足制动距离再下降。
+    local d=math.sqrt((p.x-f.to.x)^2+(p.y-f.to.y)^2)
+    local extra=d-.08*(f.half+1)
+    if extra>.08 then
+      local more=math.ceil(extra/.155)
+      f.duration,finish=f.duration+more,finish+more
+    end
+  end
+  if f.hold and tick>=f.hold or not f.hold and (finish==f.half or finish<0) then
+    local here=finish<0
+    if not landing(here and p or f.to) then
+      local alt=alternative(squad,f,unit)
+      if alt then
+        divert(f,e,alt,tick)
+        frame=0
+      else
+        f.hold=tick+10
+      end
+    elseif f.hold then
+      divert(f,e,f.to,tick)
+      frame=0
+    elseif here then
+      -- 只在当前实体脚下触地，绝不把未飞完的距离补到预约点。
+      if not touchdown(robot,squad,f,tick) then
+        f.hold=tick+10
+      else return end
+    end
+  end
+  if f.hold then
+    frame=f.duration-f.half-1
+    f.start=tick-frame-f.windup
+  end
+  if f.bearing then
+    local dir=f.heading*64
+    local change=(f.bearing-dir+32)%64-32
+    if change==0 then f.bearing=nil else facing(f,robot.type,(dir+(change>0 and 1 or -1))%64) end
+  end
+  draw(f,e,frame)
+  steer(f,e,frame)
+end
+
 function flight.step(tick)
   if not next(storage.flights) then return end
-  local forces,banks={},{}
-  local function landing(squad,e,q)
-    local v=banks[squad]
-    if not v or math.abs(v.x-q.x)>v.r-10 or math.abs(v.y-q.y)>v.r-10 then
-      v=ground.view(e,q,19)
-      banks[squad]=v
-    end
-    return ground.recheck(e,q,v)
-  end
-  for id,f in pairs(storage.flights) do
-    local robot=storage.robots[id]
-    local squad=robot and storage.squads[robot.squad_key]
-    local e=robot and robot.entity
-    local frame=tick-f.start-f.windup
-    if not (squad and squad.members[id] and e and e.valid and e.surface.index==f.surface)
-      or squad.target~=f.target or (e.position.x-f.from.x)^2+(e.position.y-f.from.y)^2>.25
-      or not safe(robot,squad,tick,forces) then
-      clear(id,robot,f,false)
-    elseif frame>=f.duration then
-      local ok=landing(squad,e,f.to) and e.teleport(f.to,nil,false,false,defines.build_check_type.script)
-      clear(id,robot,f,ok)
-      if ok then
-        robot.jump_after,robot.previous_jump,robot.flight_result=tick+COOLDOWN,f.from,"land"
-        robot.phase,robot.last_pos,robot.bypass_until=0,nil,nil
-        robot.stranded,robot.obstacle_at=nil,nil
-        if squad.formation and squad.formation.guide==id then squad.formation=nil end
-        squad.next_audit=0
-        cloud(e,"impact",e.position,48)
-        e.surface.play_sound{path=prefix.."land",position=e.position}
-      end
-    elseif frame>=0 then
-      -- 下降前检查一次落点，改降时平滑切换。最终触地仍需重新核验。
-      if frame==f.duration-f.half-1 and not landing(squad,e,f.to) then
-        local goal=squad.target.position
-        local block=ground.barrier(e,goal,nil,f.horizon)
-        local alt=block and ground.slot(e,f.to,goal,function(q) return occupied(squad,id,q) end,block)
-        if alt then
-          f.turn={frame=frame,x=alt.x-f.to.x,y=alt.y-f.to.y}
-          f.to=alt
-        end
-      end
-      if f.duration>2*f.half and f.wash.valid then
-        if frame==f.half then f.wash.animation_speed=0 end
-        if frame==f.duration-f.half then f.wash.animation_speed=1 end
-      end
-      draw(f,e,frame)
-    end
-  end
+  -- 起降会更换实体编号，先固定本 tick 的航段，防止漏更新或重复步进。
+  local list,forces,banks={},{},{}
+  for _,f in pairs(storage.flights) do list[#list+1]=f end
+  for _,f in ipairs(list) do advance(f,tick,forces,banks) end
 end
 
 return flight
