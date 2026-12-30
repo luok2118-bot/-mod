@@ -82,6 +82,7 @@ local function crossing(robot,squad,tick,w,view,obs,slot)
     return false
   end
   w.obstructed=w.obstructed or tick
+  if obs and obs.advance then return false end
   if tick<(robot.obstacle_at or 0) then return false end
   -- 只有正在走通的独立绕行路线继续沿用。已经确认的障碍无需原地计时。
   if not wave and nav and nav.waypoints and not w.detached and tick-w.moved<120 then return false end

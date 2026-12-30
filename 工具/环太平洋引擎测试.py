@@ -12,14 +12,29 @@ sys.path.insert(0, str(ROOT))
 import 工作台
 
 
+TERRAINS = ("近墙", "远墙", "整墙", "短墙", "宽门", "改门", "错墙", "厂区实战")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--flight", action="store_true", help="测试跨水飞行、敌方机枪炮塔命中和改降")
-    mode.add_argument("--compare", type=Path, help="旧版模组源码目录，仅报告结果")
+    mode.add_argument("--terrain", choices=(*TERRAINS, "全部"), help="测试 30 台机甲在指定地形中的通过和接敌")
+    parser.add_argument("--compare", type=Path, help="旧版模组源码目录，仅报告结果")
     args = parser.parse_args()
+    for scene in TERRAINS if args.terrain == "全部" else [args.terrain]:
+        run(args, scene)
+
+
+def run(args, scene):
     script = Path(__file__).with_name("环太平洋飞行测试.lua") if args.flight else Path(__file__).with_suffix(".lua")
     ticks = "1700" if args.flight else "3900"
+    settings = ""
+    if scene:
+        script = Path(__file__).with_name("环太平洋复杂地形测试.lua")
+        travel = scene in ("整墙", "短墙", "宽门", "改门")
+        ticks = "6000" if scene == "厂区实战" else "3150" if travel else "5100"
+        settings = f'local scene,end_tick="{scene}",{int(ticks)-1}\n'
     source = args.compare or ROOT / "模组" / "环太平洋"
     info = 工作台.metadata(source)
     game = 工作台.executable()
@@ -41,7 +56,7 @@ def main():
         (mods / "mod-list.json").write_text(json.dumps({"mods": enabled}), encoding="utf-8")
         # 仅临时副本调用模组的出仓入口，不添加发布版控制台命令。
         with (copy / "control.lua").open("a", encoding="utf-8") as control:
-            control.write("\n" + script.read_text(encoding="utf-8"))
+            control.write("\n" + settings + script.read_text(encoding="utf-8"))
         save = work / "test.zip"
         cmd = [game, "--config", config, "--mod-directory", mods]
         for options in (["--create", save, "--map-gen-seed", "2052"],

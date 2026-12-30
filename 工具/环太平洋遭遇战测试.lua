@@ -317,3 +317,32 @@ nest.bounding_box={left_top=pos(1.5,-2.5),right_bottom=pos(6.5,2.5)}
 run(615)
 assert(team[1].nav.attack and team[1].entity.order.target==nest and #requests==0)
 print("通过：近战接触虫巢边缘后连续攻击，中心距离不会触发错误重规划")
+
+-- 同一组里的前排已在墙外，墙内的机枪暂时够不着，但火箭在射程内。
+-- 直接检查当轮决策，后续起降另由引擎场景测试。
+setup()
+do
+  local encounter=require("encounter")
+  squad.zone.mode=5
+  local block={type="wall",force=force,valid=true,bounding_box={left_top=pos(6,-5),right_bottom=pos(7,5)}}
+  local function hostile(_,other) return other==enemy end
+  local foe=bug(314,24,500)
+  squad.contacts={[314]=foe}
+  squad.scan_at=1000
+  surface.find_tiles_filtered=function() return {} end
+  surface.find_entities_filtered=function() return {block} end
+  for _,r in ipairs(team) do
+    r.entity.prototype={collision_box={right_bottom=pos(.5,.5)},collision_mask={layers={player=true}}}
+  end
+  team[1].entity.position=pos(15)
+  assert(not encounter.update(squad,30,hostile))
+  assert(team[1].engaged and team[1].nav.attack and team[3].engaged and team[3].nav.attack)
+  assert(not team[2].engaged and not team[2].nav.attack,"不能让队友的攻击指令锁住尚在墙内的成员")
+  squad.incoming={[314]={source=foe,victim=2,rear=true,until_tick=100}}
+  assert(encounter.update(squad,45,hostile))
+  assert(team[2].engaged and team[2].nav.attack and team[2].nav.target==foe)
+  squad.incoming=nil
+  encounter.update(squad,60,hostile)
+  assert(team[2].nav.attack and team[2].engaged,"已经接战后不能释放交战锁去越障")
+  print("通过：前排接敌、后排隔墙越障、射程内协射和受击立即锁定")
+end

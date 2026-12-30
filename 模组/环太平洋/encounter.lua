@@ -77,6 +77,11 @@ function encounter.reset(squad)
   end
 end
 
+local function same_barrier(e,front,block)
+  return front and block and math.abs(front.entry-block.entry)<4 and front.dx*block.dx+front.dy*block.dy>.8
+    and ground.connected(e,front,block)
+end
+
 local function describe(squad, e, tick)
   local p, closest, rear, origin, nearest_robot = squad.tactics.tracks[e.unit_number].pos, math.huge, math.huge, nil, nil
   local firing, in_range = false, false
@@ -133,8 +138,7 @@ local function describe(squad, e, tick)
     if block and not block.clear then
       if beyond then
         local front=ground.barrier(nearest_robot.entity,squad.target.position,nil,SIGHT)
-        if front and front.kind==block.kind and front.object==block.object and math.abs(front.entry-block.entry)<4
-          and front.dx*block.dx+front.dy*block.dy>.8 then return end
+        if same_barrier(nearest_robot.entity,front,block) then return end
       end
       progress.blocked = progress.blocked or tick
     else
@@ -222,6 +226,24 @@ local function issue(robot,order,tick)
   mobility.engage(robot,order.target,tick,order.role)
 end
 
+-- 同一局部战斗组也可能横跨河道。只有尚未交战、完全够不到敌人且
+-- 进攻同一虫巢必经障碍的成员可以继续越障。任何真实火力或受击都优先。
+local function across(cell,r,threats,tick)
+  local e,goal=r.entity,cell.target
+  if r.engaged or r.flight or r.braced or r.nav and r.nav.attack or tick<(r.combat_until or 0)
+    or cell.assist and cell.assist[e.unit_number] or #threats==0
+    or not (goal and goal.valid and goal.type=="unit-spawner" and sectors.assault(cell.zone)) then return false end
+  local p,range=e.position,balance[r.type].range
+  if mobility.range_distance(p,goal)<=range then return false end
+  local front=ground.barrier(e,goal.position,p,SIGHT)
+  if not front or front.clear then return false end
+  for _,t in ipairs(threats) do
+    if t.hit and t.hit.victim==e.unit_number or mobility.range_distance(p,t.e)<=math.max(12,range+.5)
+      or not same_barrier(e,front,ground.barrier(e,t.pos,p,SIGHT)) then return false end
+  end
+  return true
+end
+
 local function engage(squad, contacts, tick, hostile)
   local battle = squad.battle
   -- 全面进攻会在交火中继续推进，交战锚点随队伍重心缓慢前移，追击边界随之推进。
@@ -269,9 +291,19 @@ local function engage(squad, contacts, tick, hostile)
     squad.last_dist, squad.progress_tick = nil, tick
     return false
   end
-  coordinate(squad, threats, tick)
-  local orders=tactics.plan(squad,threats,tick)
-  for key in pairs(squad.members) do
+  local members,ready=squad.members,{}
+  for key in pairs(members) do
+    if across(squad,storage.robots[key],threats,tick) then
+      squad.approaching=squad.approaching or {}
+      squad.approaching[key]=true
+    else ready[key]=true end
+  end
+  if not next(ready) then return false end
+  local fighters={members=ready,battle=squad.battle,tactics=squad.tactics,contacts=squad.contacts,
+    assist=squad.assist,target=squad.target}
+  coordinate(fighters, threats, tick)
+  local orders=tactics.plan(fighters,threats,tick)
+  for key in pairs(ready) do
     local robot=storage.robots[key]
     if orders[key] then
       issue(robot,orders[key],tick)
@@ -435,7 +467,7 @@ function encounter.update(squad, tick, hostile, immediate)
           supporting=true
         end
       end
-      local engaged=busy or supporting or false
+      local engaged=busy and not (c.approaching and c.approaching[key]) or supporting or false
       if engaged then count=count+1 end
       if not engaged then
         mobility.release(r)

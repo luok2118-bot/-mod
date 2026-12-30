@@ -3,6 +3,7 @@ local positions={}
 local assignment=require("assignment")
 local balance=require("prototypes.balance")
 local ground=require("ground")
+local mobility=require("mobility")
 local tactics=require("tactics")
 local min,max,sqrt,abs=math.min,math.max,math.sqrt,math.abs
 local function dist(a,b) return sqrt((a.x-b.x)^2+(a.y-b.y)^2) end
@@ -84,7 +85,8 @@ function positions.deploy(squad,f,tick,view)
   end
   for kind,row in pairs(rows) do
     local n=#row
-    local radius=max(6,balance[kind].range+3)
+    local range=balance[kind].range
+    local radius=max(6,range+3)
     local span=min(2.45,(n-1)*2.7/radius)
     local spots={}
     for i=1,n do
@@ -93,22 +95,29 @@ function positions.deploy(squad,f,tick,view)
       local q={x=center.x-radius*(fx*c-fy*s),y=center.y-radius*(fy*c+fx*s)}
       local e=row[1].entity
       if not ground.blocked(e,q,view) then
-        spots[#spots+1]={pos=q,hazard=tactics.danger(squad.tactics,q)}
+        spots[#spots+1]={pos=q,hazard=tactics.danger(squad.tactics,q),
+          approach=max(0,mobility.range_distance(q,f.target)-range)}
       end
     end
     local cost={}
     for i,r in ipairs(row) do
       local e=r.entity
       local p=e.position
-      local d=dist(p,center)
+      local speed=(r.cruise or balance[kind].speed)*.68
+      local direct=max(0,mobility.range_distance(p,f.target)-range)
+      local obstacle=ground.barrier(e,center,nil,direct,view)
       cost[i]={}
       for j,spot in ipairs(spots) do
         local length=dist(p,spot.pos)
-        local penalty=not f.rows and ground.barrier(e,spot.pos,nil,length,view) and 15 or 0
-        cost[i][j]=length+penalty+spot.hazard*(kind=="gpt" and .1 or .8)
+        -- 不能只比较到入口的距离。检查到入口、从入口到射程边界两段路。
+        local block=ground.barrier(e,spot.pos,nil,length,view)
+          or ground.barrier(e,center,spot.pos,spot.approach,view)
+        local cost_to_fire=(length+spot.approach)/speed
+        cost[i][j]=block and 1e7 or cost_to_fire+spot.hazard*(kind=="gpt" and 3 or 20)
       end
       -- 代价过高时直接向巢推进。为每人留一个互不冲突的后备席位。
-      for j=1,n do cost[i][#spots+j]=max(0,d-radius)+7 end
+      local fallback=(direct+7)/speed+(obstacle and not obstacle.clear and 240 or 0)
+      for j=1,n do cost[i][#spots+j]=fallback end
     end
     for i,j in pairs(assignment.solve(cost)) do
       if spots[j] then f.gates[row[i].entity.unit_number]=spots[j].pos end

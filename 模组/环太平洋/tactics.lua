@@ -4,6 +4,7 @@ local balance=require("prototypes.balance")
 local upgrades=require("upgrades")
 local assignment=require("assignment")
 local mobility=require("mobility")
+local ground=require("ground")
 local tactics={}
 local min,max,sqrt=math.min,math.max,math.sqrt
 local function dist(a,b) return sqrt((a.x-b.x)^2+(a.y-b.y)^2) end
@@ -113,6 +114,27 @@ local function risks(board)
   end
   return data
 end
+-- 估算进入武器射程的时刻。只外推一秒，按一次预测后的目标位置修正接近距离。
+-- 检查到开火位置为止的地形，射线后半段隔着墙也不影响已经能打到的目标。
+local function approach(r,t,track,pos,d,range,field)
+  local speed=(r.cruise or balance[r.type].speed)*.68
+  local time=min(60,(d-range)/speed)
+  local dx,dy=t.pos.x-pos.x,t.pos.y-pos.y
+  local edge=sqrt(dx*dx+dy*dy)-d
+  if track then dx,dy=dx+track.vx*time,dy+track.vy*time end
+  local length=max(.001,sqrt(dx*dx+dy*dy))
+  local gap=max(0,length-edge-range)
+  local q={x=pos.x+dx*gap/length,y=pos.y+dy*gap/length}
+  local row=field[math.floor(q.y/3+.5)]
+  local danger=row and row[math.floor(q.x/3+.5)] or 0
+  local delay=gap/speed
+  if not r.flight and gap>.5 and r.entity.prototype and r.entity.surface.find_tiles_filtered then
+    local b=ground.barrier(r.entity,q,pos,gap)
+    if b then delay=delay+(b.clear and 5 or 240) end
+  end
+  return delay*.04+min(100,danger)*(r.type=="gpt" and .12 or .55)
+end
+
 local function score(r,t,board,guard,field,pos,d)
   local model=r.type
   local range=balance[model].range
@@ -120,11 +142,7 @@ local function score(r,t,board,guard,field,pos,d)
   local value=-d+(d<=range and 2000 or 0)
   if d>range then
     -- 只影响尚未接触的进路排序。已有射界时绝不为躲避危险停火。
-    local k=min(1,(d-range)/d)
-    local x,y=pos.x+(t.pos.x-pos.x)*k,pos.y+(t.pos.y-pos.y)*k
-    local row=field[math.floor(y/3+.5)]
-    local danger=row and row[math.floor(x/3+.5)] or 0
-    value=value-min(100,danger)*(model=="gpt" and .12 or .55)
+    value=value-approach(r,t,board.tracks[t.id],pos,d,range,field)
   end
   if same(r,t) then value=value+19 end
   if t.hit then value=value+12 end
@@ -189,7 +207,7 @@ local function intercept(infantry,threats,board,field)
   for i,r in ipairs(infantry) do
     local row,pos={},r.entity.position
     for j,t in ipairs(threats) do
-      row[j]=-score(r,t,board,false,field,pos,dist(pos,t.pos))
+      row[j]=-score(r,t,board,false,field,pos,mobility.range_distance(pos,t.e))
     end
     for j=k+1,k*math.ceil(n/k) do row[j]=row[j-k]+500 end
     cost[i]=row
@@ -231,7 +249,7 @@ function tactics.plan(cell,threats,tick)
     local key,pos=number(r),r.entity.position
     local best,high,can_fire=nil,-math.huge,false
     local function bid(t)
-      local d=t.nest and mobility.range_distance(pos,t.e) or dist(pos,t.pos)
+      local d=mobility.range_distance(pos,t.e)
       local inside=d<=balance[r.type].range
       if can_fire and not inside then return end
       if inside and not can_fire then can_fire,high=true,-math.huge end

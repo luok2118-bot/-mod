@@ -4,6 +4,7 @@ local ground = require("ground")
 local mobility = require("mobility")
 local damage = require("damage")
 local lighting = require("lighting")
+local balance = require("prototypes.balance")
 local flight = {}
 local min,max=math.min,math.max
 local WINDUP, HALF, COOLDOWN = 3,32,6
@@ -11,13 +12,7 @@ local prefix = "pacific-rim-jump-"
 
 local threat_types={"unit","spider-unit","turret","ammo-turret","electric-turret",
   "fluid-turret","character","spider-vehicle","car"}
-local function safe(robot,squad,tick,cache)
-  local e = robot.entity
-  local nav = robot.nav
-  if not (squad and squad.zone and squad.target and squad.target.valid) or robot.engaged or squad.sleeping
-    or squad.searching or squad.revision~=squad.zone.revision or robot.braced
-    or (nav and nav.attack) or tick<(robot.combat_until or 0) then return false end
-  -- 当前武器、受击冷却和起飞点附近的真实威胁决定禁飞。远岸守军不能封锁整片水面。
+local function enemies(e,cache)
   local hostiles=cache and cache[e.force]
   if not hostiles then
     hostiles={}
@@ -28,6 +23,17 @@ local function safe(robot,squad,tick,cache)
     end
     if cache then cache[e.force]=hostiles end
   end
+  return hostiles
+end
+
+local function safe(robot,squad,tick,cache)
+  local e = robot.entity
+  local nav = robot.nav
+  if not (squad and squad.zone and squad.target and squad.target.valid) or robot.engaged or squad.sleeping
+    or squad.searching or squad.revision~=squad.zone.revision or robot.braced
+    or (nav and nav.attack) or tick<(robot.combat_until or 0) then return false end
+  -- 当前武器、受击冷却和起飞点附近的真实威胁决定禁飞。远岸守军不能封锁整片水面。
+  local hostiles=enemies(e,cache)
   if #hostiles==0 then return true end
   return e.surface.count_entities_filtered{position=e.position,radius=12,force=hostiles,limit=1,
     type=threat_types}==0
@@ -213,6 +219,34 @@ local function reservations(wave,squad)
   end
 end
 
+function flight.duration(distance)
+  local half=min(HALF,max(14,math.ceil(distance*.45)))
+  return max(2*half,math.ceil(distance/.16)+half),half
+end
+
+-- 两道障碍之间的陆地连本队一排排落脚的纵深都不够时，预检下一处岸线。
+-- 每台必须在自己的前进线上确认第二道实体障碍，不跨过树石、交火区或目标。
+local function next_bank(robot,base,goal,block,wave,view)
+  local e=robot.entity
+  if not (wave and wave.wide and e.surface.count_entities_filtered) then return end
+  local depth=min(15,2.6*(wave.rows+1)+1)
+  local range=balance[robot.type].range
+  local foes=enemies(e,wave)
+  -- 厂房、围墙与河道紧邻时，先沿同一射线验证每个窄台地。若末端没有水面，
+  -- 仍在原岸落地，避免队伍跨错列门洞时有些成员跳得过远。
+  for _=1,2 do
+    local b=ground.barrier(e,goal,base,depth,view)
+    if not b or b.clear or b.range<=range+depth then return end
+    if #foes>0 and e.surface.count_entities_filtered{position=base,radius=depth+12,force=foes,
+      limit=1,type=threat_types}>0 then return end
+    local state={from=e.position,goal=goal,cursor=math.ceil(block.range-b.range+b.exit+1)}
+    local q=ground.landing(e,goal,function() return false end,robot.previous_jump,state,block,view,wave)
+    if not q or (goal.x-q.x)^2+(goal.y-q.y)^2<=range^2 then return end
+    if b.kind=="tile" then return q end
+    base=q
+  end
+end
+
 function flight.try(robot,squad,tick,goal,block,wave,slot,view)
   local e=robot.entity
   local p=e.position
@@ -233,6 +267,7 @@ function flight.try(robot,squad,tick,goal,block,wave,slot,view)
     return occupied(squad,e.unit_number,point)
   end
   if q and wave then
+    q=next_bank(robot,q,goal,block,wave,view) or q
     reservations(wave,squad)
     q=ground.berth(e,q,goal,taken,block,wave,slot) or q
   end
@@ -253,8 +288,13 @@ function flight.try(robot,squad,tick,goal,block,wave,slot,view)
     ankle=robot.type=="gpt" and 25 or 23,ground=e.name,rise=0,
     distance=math.sqrt(dx*dx+dy*dy),layers={}}
   facing(f,robot.type,dir)
-  f.half=min(HALF,math.max(14,math.ceil(f.distance*.45)))
-  f.duration=math.max(2*f.half,math.ceil(f.distance/.16)+f.half)
+  f.duration,f.half=flight.duration(f.distance)
+  if wave and wave.mixed then
+    -- 两翼越过门柱时不要甩开步行的中路。只延长近距离航段，不能加速。
+    local lead=(q.x-wave.origin.x)*wave.fx+(q.y-wave.origin.y)*wave.fy+slot.back
+    local arrival=math.ceil((lead-7)/wave.speed)
+    f.duration=max(f.duration,min(f.duration+120,arrival))
+  end
   f.horizon,f.windup=horizon,WINDUP
   robot.flight,storage.flights[f.id]=f,f
   robot.jump_after,robot.flight_result=tick+15,"lift"
@@ -339,11 +379,47 @@ local function divert(f,e,q,tick)
   local dx,dy=q.x-p.x,q.y-p.y
   local d=math.sqrt(dx*dx+dy*dy)
   f.rise=(f.lift or 1)*(f.half-1)
-  f.to,f.start,f.windup=q,tick,0
+  f.to,f.start,f.windup,f.exit=q,tick,0,nil
   f.duration=max(2*f.half,math.ceil(d/.16)+f.half)
   f.hold,f.radius,f.turn=nil,nil,true
   if d>.01 then f.bearing=math.floor((math.atan2 or math.atan)(dx,-dy)*32/math.pi+.5)%64 end
   for _,obj in pairs(f.layers) do if obj.valid then obj.time_to_live=f.duration+4 end end
+end
+
+-- 隔墙看见敌人时，已经在空中的成员先飞越这道墙，避免掉回原地绕远路。
+-- 受击、目标改变或脚下与敌人之间已经畅通时仍尽快着陆。
+local function far_side(f,robot,squad,unit,p,tick)
+  local enemy=f.order and f.order.target
+  if not (squad and squad.target==f.target and f.target and f.target.valid
+    and squad.zone.revision==squad.revision and enemy and enemy.valid and enemy.surface==unit.surface)
+    or tick<(robot.combat_until or 0) then return false end
+  local ahead=ground.barrier(unit,f.to,p,48)
+  if not ahead or ahead.clear then return false end
+  local wall=ground.barrier(unit,enemy.position,p,ahead.entry+6)
+  return wall and ahead.dx*wall.dx+ahead.dy*wall.dy>.55 and ground.connected(unit,ahead,wall)
+end
+
+local function approach(unit,p,target,range)
+  local q=target.position
+  local dx,dy=q.x-p.x,q.y-p.y
+  local d=math.sqrt(dx*dx+dy*dy)
+  local n=min(24,d-max(4,range-1))
+  if n<1.25 then return end
+  local b=ground.barrier(unit,q,p,n)
+  if b then n=b.entry-.35 end
+  if n>=.75 then return {x=p.x+dx*n/d,y=p.y+dy*n/d} end
+end
+
+local function resume(robot,squad,f,tick)
+  local target=f.target
+  local e=robot.entity
+  if not (squad and squad.target==target and target and target.valid and target.surface==e.surface)
+    or squad.searching or squad.sleeping or squad.revision~=squad.zone.revision or robot.engaged then return end
+  local range=balance[robot.type].range
+  if mobility.range_distance(e.position,target)<=range then mobility.pursue(robot,target,tick) return end
+  local point=f.exit
+  if not point or ground.barrier(e,point,nil,math.huge) then point=approach(e,e.position,target,range) end
+  if point then mobility.follow(robot,target,point,tick,1) end
 end
 
 local function touchdown(robot,squad,f,tick)
@@ -364,6 +440,8 @@ local function touchdown(robot,squad,f,tick)
     and order.target.force~=e.force and not e.force.get_friend(order.target.force)
     and not e.force.get_cease_fire(order.target.force) then
     mobility.engage(robot,order.target,tick,order.role)
+  else
+    resume(robot,squad,f,tick)
   end
   return true
 end
@@ -412,9 +490,9 @@ local function advance(f,tick,forces,banks)
   -- 受击时脚下能站稳就立即减速下降。在水面或厂房上空则先越过障碍。
   if f.interrupted and not f.braking and frame<f.duration-f.half and tick>=(f.probe or 0) then
     f.probe=tick+6
-    if (not squad or not occupied(squad,f.id,p)) and landing(p) then
+    if (not squad or not occupied(squad,f.id,p)) and landing(p) and not far_side(f,robot,squad,unit,p,tick) then
       f.braking=true
-      f.to=p
+      f.to,f.exit=p,nil
       f.duration=frame+1+math.ceil((f.lift or 1)*(f.half-1))
       f.hold=nil
     end
@@ -448,6 +526,10 @@ local function advance(f,tick,forces,banks)
         f.hold=tick+10
       else return end
     end
+  end
+  -- 制动前预检出路，触地时只复核最后一段。改降时丢弃旧出口。
+  if not f.hold and frame==f.duration-1-f.half and f.target and f.target.valid and f.target.type=="unit-spawner" then
+    f.exit=approach(unit,f.to,f.target,balance[robot.type].range)
   end
   if f.hold then
     frame=f.duration-f.half-1

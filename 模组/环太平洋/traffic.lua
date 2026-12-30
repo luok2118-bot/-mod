@@ -101,21 +101,24 @@ end
 
 -- 直线段保持端点不变。只比较相邻机甲在前进轴上的间距及横向收敛速度。
 -- 取上一轮指令快照，避免队列遍历顺序和单次踏步速度影响后方成员。
-function traffic.lanes(f)
+function traffic.lanes(f,records)
   local a=f.axis
   local grid,units={},{}
   for index,slot in ipairs(f.slots) do
     local r=storage.robots[slot.key]
     local nav=r.nav
-    if nav and nav.goal and (nav.line==a or r.solo and nav.target==f.target)
+    local path=records and records[slot.key] and records[slot.key].path
+    if nav and nav.goal and (path or nav.line==a or r.solo and nav.target==f.target)
       and not (r.flight or r.engaged or nav.attack or nav.failed or nav.waypoints or nav.request or nav.planning) then
       local p=r.entity.position
       local along=p.x*a.x+p.y*a.y
       local side=p.y*a.x-p.x*a.y
-      local dx,dy=nav.goal.x-p.x,nav.goal.y-p.y
+      local q=path and path.point or nav.goal
+      local dx,dy=q.x-p.x,q.y-p.y
       local k=r.cruise*min(1,nav.pace)/max(.01,sqrt(dx*dx+dy*dy))
       local i,j=math.floor(along/4),math.floor(side/4)
       local item={x=along,y=side,v=(dx*a.x+dy*a.y)*k,w=(dy*a.x-dx*a.y)*k,rank=index,i=i,j=j}
+      item.passing=path~=nil
       grid[i]=grid[i] or {}
       local bucket=grid[i][j] or {}
       grid[i][j]=bucket
@@ -137,6 +140,14 @@ function traffic.spacing(lanes,r,pace)
         if cell then
           for _,v in ipairs(cell) do
             local gap,side=v.x-u.x,v.y-u.y
+            -- 交汇前预测相对速度下的最近距离。只有靠后者让速，同排由固定序号破平局。
+            if (u.passing or v.passing) and (gap>.35 or math.abs(gap)<=.35 and v.rank<u.rank) then
+              local dx,dy=v.v-u.v,v.w-u.w
+              local t=min(105,max(0,-(gap*dx+side*dy)/max(.000001,dx*dx+dy*dy)))
+              if t>0 and (gap+t*dx)^2+(side+t*dy)^2<1.45^2 then
+                pace=min(pace,max(.78,1-1.25/(r.cruise*max(20,t))))
+              end
+            end
             if gap<3 and (gap>.1 or gap>=-.1 and v.rank<u.rank) then
               -- 预留约一秒的横移余量，已分开的相邻列不互相限速。
               local near=side*(v.w-u.w)<0 and math.abs(side)-math.abs(v.w-u.w)*42 or math.abs(side)

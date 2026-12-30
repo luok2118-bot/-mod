@@ -54,8 +54,14 @@ function frontage.observe(f,view)
   local fx,fy=(goal.x-a.x)/length,(goal.y-a.y)/length
   local horizon=reach(f)
   local records,n,near={},0,false
+  local airborne,bank=0,math.huge
   for _,slot in ipairs(f.slots) do
     local r=storage.robots[slot.key]
+    local jump=r.flight
+    if jump and jump.target==f.target and jump.to and not jump.interrupted then
+      airborne=airborne+1
+      bank=min(bank,jump.to.x*fx+jump.to.y*fy)
+    end
     if not (r.engaged or r.braced or r.flight or r.nav and r.nav.attack) then
       local b=ground.barrier(r.entity,goal,nil,horizon,view)
       records[slot.key]={block=b}
@@ -65,10 +71,21 @@ function frontage.observe(f,view)
       end
     end
   end
-  if not near or n<2 then return records end
+  -- 队尾刚进入观测范围时，主力可能已经在空中。允许它独自加入尚未落地的
+  -- 同一波次，只接受位于已验证岸线之前的真实障碍，仍须自行检查起降与禁飞条件。
+  local catchup=not near or n<2
+  if n==0 or catchup and (not f.depth or airborne*2<#f.slots) then return records end
   local wave={origin=a,fx=fx,fy=fy,rows=f.depth or f.slots[#f.slots].row,
     view=view,horizon=horizon,size=n,wide=f.rows~=nil}
-  for _,v in pairs(records) do if v.block and not v.block.clear then v.wave=wave end end
+  local any=false
+  for _,v in pairs(records) do
+    local b=v.block
+    if b and not b.clear and (not catchup or b.x*fx+b.y*fy+1<bank) then
+      v.wave,any=wave,true
+    end
+  end
+  if not any then return records end
+  wave.catchup=catchup
   return records,wave
 end
 
@@ -99,7 +116,7 @@ end
 -- 端点必须在前方且整段足底通畅。新筑墙、引擎绕行或接敌立即交回相应控制。
 function frontage.line(f,slot,r,obs,d,view,head)
   local nav=r.nav
-  if not obs or obs.block or not view or f.width<1 or f.corridor or f.reform_at or f.assault
+  if not obs or obs.path or obs.block or not view or f.width<1 or f.corridor or f.reform_at or f.assault
     or f.open_at and f.step-f.open_at<slot.back or d<=36 or f.gates and d<=55 or r.crossing or r.flight or r.braced
     or f.target.type~="unit-spawner" or nav and (nav.attack or nav.waypoints or nav.planning or nav.request or nav.retry)
     then return end

@@ -340,3 +340,80 @@ for frame=1,32 do
   verify(route,p(0))
 end
 print("通过：32 次窄门移动和临时封路，增量路线无碰撞，总代价逐次与重新建图一致")
+
+do
+  clear()
+  local ground=require("ground")
+  local e=unit(1,p(0),"gpt").entity
+  local function continuous()
+    local a=assert(ground.barrier(e,p(12),nil,12))
+    local b=assert(ground.barrier(e,p(12,8),nil,12))
+    return ground.connected(e,a,b)
+  end
+  for y=-1,5 do wall(6,y,7,y+1) end
+  assert(continuous(),"同一道墙的不同墙段应连通")
+  entities[4].valid=false
+  entities[5].valid=false
+  assert(not continuous(),"不能把有通道的两段墙合并")
+  entities={}
+  for y=-1,5 do terrain[#terrain+1]={position=p(6,y)} end
+  assert(continuous(),"连续水面被误判为多道障碍")
+  table.remove(terrain,4)
+  table.remove(terrain,4)
+  assert(not continuous(),"不同水面不能仅凭类型视为同一障碍")
+  print("通过：分段墙、连续水面与可通行缺口的识别")
+end
+
+do
+  clear()
+  local a=unit(1,p(0),"claude")
+  local b=unit(2,p(0,5),"gpt")
+  local points={p(10),p(12,8),p(20,8)}
+  assert(mobility.shared(a,mission,points,0,1))
+  assert(mobility.shared(b,mission,points,0,1))
+  local retained=b.nav.goal
+  wall(5,-1,6,1)
+  assert(mobility.shared(a,mission,points,15,1))
+  assert(a.nav.goal==points[2] and b.nav.goal==retained and #points==3)
+  wall(4,-10,5,10)
+  assert(not mobility.shared(a,mission,points,30,1) and a.exhausted==points)
+  print("通过：临时封路只修补受阻成员的游标，无出口时交还独立寻路")
+end
+
+do
+  clear()
+  local passage=require("passage")
+  local ground=require("ground")
+  local frontage=require("frontage")
+  local f={slots={},axis=p(1),guide=1,target=mission,depth=2,extent=8,speed=.055}
+  local team={}
+  for i=1,8 do
+    local y=(i-1)%4*3
+    unit(i,p(i>4 and -3 or 0,y),"gpt")
+    f.slots[i]={key=i,row=i>4 and 2 or 1,side=y,back=i>4 and 3 or 0}
+  end
+  local function inspect(t)
+    local view=ground.view(storage.robots[1].entity,p(5),45)
+    local records,wave=frontage.observe(f,view)
+    passage.plan(f,team,records,wave,view,t)
+    return records
+  end
+  wall(13,-1,14,1)
+  local records=inspect(0)
+  local first=assert(records[1].path,"短墙未分派绕行出口")
+  local intact=assert(records[4].path)
+  local q=first.point
+  local block=wall(q.x-.6,q.y-.6,q.x+.6,q.y+.6)
+  records=inspect(15)
+  assert(records[4].path==intact,"局部封路重排了无关成员")
+  assert(records[1].path~=first and #team.misses>0,"未记录失效出口")
+  block.valid=false
+  inspect(30)
+  assert(#team.misses==0,"已拆除的障碍不应继续惩罚通道")
+  inspect(150)
+  assert(#team.misses>0 and #team.misses<=8)
+  f.target=nest(120)
+  inspect(165)
+  assert(#team.misses==0,"换目标时仍沿用旧路径失败记忆")
+  print("通过：分排选路、局部修补、临时失败记录和换巢清理")
+end

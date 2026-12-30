@@ -212,7 +212,8 @@ function ground.barrier(unit,goal,from,horizon,view)
     if a>=z or a>look or (first and a>first.entry) then return end
     local clear=ground.breakable(entity)
     if first and a==first.entry and not clear then return end
-    first={entry=a,exit=z,dx=x,dy=y,range=d,kind=entity and entity.type or "tile",
+    local m=(a+z)*.5
+    first={entry=a,exit=z,dx=x,dy=y,x=p.x+m*x,y=p.y+m*y,range=d,kind=entity and entity.type or "tile",
       object=entity,clear=clear and entity or nil}
   end
   local l,t,r,b=area[1][1],area[1][2],area[2][1],area[2][2]
@@ -240,6 +241,45 @@ function ground.barrier(unit,goal,from,horizon,view)
     end
   end
   return first
+end
+
+-- 两条视线可能击中同一堵墙的不同实体。沿两个接触点的连线合并底盘碰撞区间，
+-- 只有整段连续封闭才视为同一屏障，不能把有通道的两段墙或两片水面合并。
+function ground.connected(unit,a,b,view)
+  if not a or not b or a.clear or b.clear then return false end
+  if a.object and a.object==b.object then return a.object.valid end
+  local dx,dy=b.x-a.x,b.y-a.y
+  local size=unit.prototype.collision_box.right_bottom
+  local w,h=size.x,size.y
+  local l,t=math.min(a.x,b.x)-w,math.min(a.y,b.y)-h
+  local r,z=max(a.x,b.x)+w,max(a.y,b.y)+h
+  if not covers(view,l,t,r,z) then
+    view=ground.view(unit,{x=(l+r)/2,y=(t+z)/2},max(r-l,z-t)/2+1)
+  end
+  if not view then return false end
+  local spans={}
+  local function add(x,y,u,v,entity)
+    if entity and ground.breakable(entity) then return end
+    local ax,bx=interval(a.x,dx,x-w,u+w)
+    local ay,by=interval(a.y,dy,y-h,v+h)
+    local start,finish=max(0,ax,ay),math.min(1,bx,by)
+    if start<finish then spans[#spans+1]={start,finish} end
+  end
+  obstacles(view,l,t,r,z,add)
+  for y=floor(t),math.ceil(z)-1 do
+    local row=view.rows[y]
+    if row then
+      for x=floor(l),math.ceil(r)-1 do if row[x] then add(x,y,x+1,y+1) end end
+    end
+  end
+  table.sort(spans,function(i,j) return i[1]<j[1] end)
+  local edge=0
+  for _,span in ipairs(spans) do
+    if span[1]>edge then return false end
+    edge=max(edge,span[2])
+    if edge>=1 then return true end
+  end
+  return false
 end
 
 -- 在目标一侧就地验证连通分量，四周均能落脚且走得出去。允许跨到另一片陆地。
@@ -369,6 +409,7 @@ function ground.berth(unit,base,goal,taken,block,wave,slot)
   local ranks=math.max(5,math.min(12,wave.rows+1))
   local depth=math.min(ranks-1,wave.rows-slot.row)
   local start=unit.position
+  local backup
   local function attempt(side,back)
     local z=wave.bank+(first+back)*pitch
     local q={x=a.x+z*x-side*pitch*y,y=a.y+z*y+side*pitch*x}
@@ -381,7 +422,11 @@ function ground.berth(unit,base,goal,taken,block,wave,slot)
     if crossed and not crossed.clear and crossed.kind==block.kind
       and (crossed.exit+1)^2<=(q.x-start.x)^2+(q.y-start.y)^2
       and not ground.barrier(unit,q,base,math.huge,wave.shore or wave.view)
-      and ground.recheck(unit,q,wave.shore or wave.view) then return q end
+      and ground.recheck(unit,q,wave.shore or wave.view) then
+      -- 优先给下一步留出路，若全部被挡，保留首个通过落脚核验的备选。
+      if not ground.barrier(unit,goal,q,2.4,wave.shore or wave.view) then return q end
+      backup=backup or q
+    end
   end
   for i=0,math.max(10,math.ceil(wave.size/ranks)+3) do
     local col=lane+math.ceil(i/2)*(i%2==0 and 1 or -1)
@@ -390,6 +435,7 @@ function ground.berth(unit,base,goal,taken,block,wave,slot)
       if q then return q end
     end
   end
+  return backup
 end
 
 return ground

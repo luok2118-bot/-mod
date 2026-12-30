@@ -10,6 +10,7 @@ local corridor = require("corridor")
 local traffic = require("traffic")
 local ground = require("ground")
 local frontage = require("frontage")
+local passage = require("passage")
 local formation = {}
 local spacing, gap = 2.65, 3.4
 
@@ -444,6 +445,7 @@ function formation.march(squad, tick)
   if front <= 32 then f.assault = true end
   local limit=frontage.prepare(f,squad,distances,closest,tick)
   local records,wave=frontage.observe(f,view)
+  passage.plan(f,squad,records,wave,view,tick)
   if front<=48 and not f.staging then positions.deploy(squad,f,tick,view) end
   local near, airborne, guiding_gate = false, 0, false
   if not f.assault and #f.slots > 1 then
@@ -477,7 +479,7 @@ function formation.march(squad, tick)
     split_teams(squad, f, tick, target)
   end
   local schedule=traffic.begin(squad,tick)
-  local lanes=view and not (wave or f.assault or f.reform_at) and traffic.lanes(f)
+  local lanes=view and not (f.assault or f.reform_at) and traffic.lanes(f,records)
   f.pattern=wave and "cross" or f.staging and "rally" or f.assault and "siege" or f.teams and "split" or f.rows and "front" or f.width<.35
     and (f.double and "pair" or "file") or "wedge"
   if not f.assault and not f.reform_at then
@@ -499,7 +501,8 @@ function formation.march(squad, tick)
     local obs=records and records[slot.key]
     local runway=frontage.runup(f,obs,robot,d)
     local line,spacing_error=frontage.line(f,slot,robot,obs,d,view,pos)
-    local gate=line or runway or positions.gate(f,robot,d,view)
+    local path=obs and obs.path
+    local gate=path and path.point or line or runway or positions.gate(f,robot,d,view)
     if gate then direct=true end
     local goal,forward,lateral
     local lag=spacing_error
@@ -536,9 +539,10 @@ function formation.march(squad, tick)
       -- 等待阵亡结算。
     elseif gate and not detached then
       local rate=cap
-      if line then rate=traffic.spacing(lanes,robot,robot.solo and 1 or math.min(cap,pace))
+      if path then rate=traffic.spacing(lanes,robot,cap)
+      elseif line then rate=traffic.spacing(lanes,robot,robot.solo and 1 or math.min(cap,pace))
       elseif runway then rate=math.min(cap,f.speed/robot.cruise) end
-      if mobility.follow(robot,target,gate,tick,rate,false,nil,line and f.axis) then
+      if mobility.follow(robot,target,gate,tick,rate,false,nil,path or line and f.axis) then
         if i==1 then guiding_gate=true end
       else
         mobility.pursue(robot,target,tick)

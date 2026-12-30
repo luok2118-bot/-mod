@@ -58,6 +58,7 @@ local function fire(robot,nav,tick)
 end
 
 function mobility.engage(robot,target,tick,role)
+  robot.passage=nil
   local nav,unit=robot.nav,robot.entity
   robot.role=role
   if nav and nav.target==target and nav.attack then
@@ -74,6 +75,7 @@ end
 
 function mobility.stop(robot, reset)
   if not reset and mobility.locked(robot) then return end
+  robot.passage=nil
   local unit = robot.entity
   if reset then
     -- 旧档里的 speed 可能仍是上一版的数值，按实体原有底盘等级恢复。
@@ -470,9 +472,27 @@ function mobility.shared(robot, target, points, tick, pace)
     nav.waypoints, nav.goal = nil, nil
     return false
   end
-  if points_[i] ~= nav.goal then
-    move(robot, nav, points_[i], .4, tick)
+  -- 已接受的路线途中也可能临时筑墙。只修补本机游标，不修改全队共享的路点。
+  local q=points_[i]
+  local b=ground.barrier(unit,q,nil,math.min(48,distance(pos,q)))
+  if b and not b.clear then
+    local next_index
+    for j=i+1,math.min(#points_,i+4) do
+      local later=points_[j]
+      local d=distance(pos,later)
+      if d<=48 and d>.65 and not ground.barrier(unit,later,nil,d) then
+        next_index=j
+        break
+      end
+    end
+    if not next_index then
+      robot.exhausted=points
+      cancel(robot)
+      return false
+    end
+    nav.cursor,q=next_index,points_[next_index]
   end
+  if q ~= nav.goal then move(robot,nav,q,.4,tick) end
   return true
 end
 
