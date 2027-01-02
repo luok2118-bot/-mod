@@ -28,7 +28,7 @@ def translation_keys(language):
     return keys
 
 
-def main():
+def build_packages():
     chinese = translation_keys("zh-CN")
     english = translation_keys("en")
     for key in sorted(chinese.keys() | english.keys()):
@@ -38,21 +38,22 @@ def main():
     workbench = runpy.run_path(str(ROOT / "工作台.py"))
     metadata, build = workbench["metadata"], workbench["build"]
     info = metadata(SOURCE)
-    build(SOURCE, info)
+    current = build(SOURCE, info)
 
     # 仅在临时目录改写兼容包的版本和依赖，两版共用 Lua 实现。
     with tempfile.TemporaryDirectory() as temp:
         legacy = shutil.copytree(SOURCE, Path(temp) / SOURCE.name)
         info.update(
-            version="2.0.0",
+            version="2.0." + info["version"].split(".")[-1],
             factorio_version="2.0",
             dependencies=["base >= 2.0.25", "space-age >= 2.0.25"],
         )
         (legacy / "info.json").write_text(
             json.dumps(info, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
         )
-        build(legacy, metadata(legacy))
+        compatible = build(legacy, metadata(legacy))
+    return {"2.1": current, "2.0": compatible}
 
 
 if __name__ == "__main__":
-    main()
+    build_packages()

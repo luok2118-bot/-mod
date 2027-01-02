@@ -88,6 +88,17 @@ local function run(branch, fullquality, percent, duration)
   local pack=raw.item[c.cartridge]
   local tech=raw.technology[c.technology]
   local vanilla=raw.thruster.thruster
+  -- 游戏加载原型时会拒绝数字类型的本地化参数，离线模拟也要检查类型。
+  local function description(p, expected)
+    assert(table.compare(p.localised_description, expected), p.type.."."..p.name.." 的本地化参数错误")
+  end
+  for _, p in ipairs{drive, engineitem, raw.recipe[c.engine]} do
+    description(p, {"nct.drive-info", tostring(percent), tostring(duration)})
+  end
+  for _, p in ipairs{pack, recipe} do
+    description(p, {"nct.pack-info", tostring(duration)})
+  end
+  description(tech, {"nct.research-info", tostring(percent), tostring(duration)})
   for k,entries in pairs(orig) do
     for n,p in pairs(entries) do
       assert(table.compare(raw[k][n],p),"覆盖了原版原型 "..k.."."..n)

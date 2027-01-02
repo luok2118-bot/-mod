@@ -15,8 +15,10 @@ local cartridge_icons = {
   {icon = "__base__/graphics/icons/rocket-fuel.png", icon_size = 64, tint = warm},
   {icon = "__space-age__/graphics/icons/thruster.png", icon_size = 64, scale = 0.26, shift = {8, 8}, tint = tint}
 }
-local engine_description = {"nct.drive-info", c.percent, c.seconds}
-local pack_description = {"nct.pack-info", c.seconds}
+-- 原型阶段的本地化参数须为字符串，运行时计算仍使用数值。
+local percent, seconds = tostring(c.percent), tostring(c.seconds)
+local engine_description = {"nct.drive-info", percent, seconds}
+local pack_description = {"nct.pack-info", seconds}
 
 local drive = copy(original)
 drive.name = c.engine
@@ -136,7 +138,7 @@ local research = {
     {icon = "__space-age__/graphics/technology/space-platform-thruster.png", icon_size = 256, tint = tint},
     {icon = "__base__/graphics/technology/rocket-fuel.png", icon_size = 256, scale = 0.24, shift = {32, 32}}
   },
-  localised_description = {"nct.research-info", c.percent, c.seconds},
+  localised_description = {"nct.research-info", percent, seconds},
   prerequisites = {"space-platform-thruster", "explosives", "fluid-handling"},
   effects = {
     {type = "unlock-recipe", recipe = c.engine},
