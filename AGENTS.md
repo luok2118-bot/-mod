@@ -13,16 +13,17 @@
 
 - 目标平台：Windows 上的 Factorio 2.1（异星工场）Mod。
 - `工作台.py`：Python 3 标准库实现的打包与试玩工具，不引入第三方依赖，支持 `模组/` 下的多个 Mod。
-- `模组/`：Mod 源码根目录，子目录名可用中文。当前包含五个 Mod：
+- `模组/`：Mod 源码根目录，子目录名可用中文。当前包含六个 Mod：
   - `模组/画质修复`：内部名称 `graphics-fix`，状态命令 `/graphics-fix-status`（预开发模板）。
   - `模组/环太平洋`：内部名称 `pacific-rim`，状态命令 `/pacific-rim-status`；在电磁工厂生产 GPT/CLAUDE/DEEPSEEK 机甲，经前线集结后自动进攻原版虫巢，设计见 `文档/环太平洋设计.md`。
+  - `模组/燃料匣推进器`：内部名称 `NauvisCartridgeThruster`，在地面生产燃料匣，专用推进器从平台枢纽自动取用。
   - `模组/LK自定义模组系列`：内部名称 `lk-custom-mod-series`，系列入口，本身不含原型，依赖下面两个 LK 子模组。
   - `模组/LK弹药喷火塔`：内部名称 `lk-flamethrower-ammo`，用机械臂装填火焰弹药。
   - `模组/LK资源分布自定义`：内部名称 `lk-resource-zero`，在启动设置中覆盖新地图/新地表的资源分布。
 - `Moon超市/`：Moon Logic 信号超市 V3.4.0 的完整工程（Lua 源码、参数、手册、离线测试和校验文件），不是 Factorio Mod，不参与工作台打包。其离线测试需进入该目录运行 `python run_tests.py`，依赖 Lua 5.4 共享库。
 - `归档/`：已停用但保留参考的 Mod 源码，不参与工作台的 `list`、`check`、`build`、`smoke`、`play` 扫描。当前存放 `LK数据属性自定义`（`lk-data-tweaks` 0.2.1）。
 - 运行游戏时只启用 `base` 与选定的那一个 Mod；`quality`、`elevated-rails`、`space-age` 默认禁用，只有当 Mod 的 `info.json` 将其声明为必需依赖时才会启用（声明 `space-age` 会自动同时启用三者）。目标版本由 `info.json` 的 `factorio_version`（当前 `2.1`）决定，必须与本机 base 游戏主次版本一致。工作台不会自动装入 `模组/` 内的其他依赖 Mod，`模组/LK自定义模组系列` 单独 `smoke`/`play` 时会因缺少两个 LK 子模组失败；试玩子模组或把三个 ZIP 一起安装即可。
-- `模组/环太平洋` 依赖太空 DLC（`space-age`），没有该 DLC 无法启用；`模组/画质修复` 仍只依赖 `base`。
+- `模组/环太平洋` 和 `模组/燃料匣推进器` 依赖太空 DLC（`space-age`），没有该 DLC 无法启用；`模组/画质修复` 仍只依赖 `base`。
 
 ## 常用命令
 
@@ -55,6 +56,7 @@
     locale/zh-CN/*.cfg  简体中文文本
     locale/en/*.cfg     英文文本
   环太平洋/             内部名称 pacific-rim（结构与 画质修复 相同）
+  燃料匣推进器/          内部名称 NauvisCartridgeThruster
   LK自定义模组系列/      内部名称 lk-custom-mod-series（系列入口，依赖下面两个子模组）
   LK弹药喷火塔/          内部名称 lk-flamethrower-ammo
   LK资源分布自定义/      内部名称 lk-resource-zero
