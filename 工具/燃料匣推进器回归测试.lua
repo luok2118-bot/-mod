@@ -18,7 +18,7 @@ function table.compare(a, b)
 end
 
 local function run(branch, fullquality, percent, duration)
-  package.loaded.nct_config = nil
+  package.loaded.nct_config, package.loaded.nct_power = nil, nil
   defines = {}
   kg = 1000
   mods = {base = branch == "20" and "2.0.77" or "2.1.28"}
@@ -35,6 +35,7 @@ local function run(branch, fullquality, percent, duration)
   for _, field in ipairs(retained) do original[field] = {field} end
   data = {raw = {
     quality = {normal = {level = 0}, ["quality-unknown"] = {level = 0}},
+    generator = {["steam-turbine"]={}},
     thruster = {thruster = original},
     technology = {
       ["space-platform-thruster"] = {icon = "__space-age__/graphics/technology/space-platform-thruster.png"},
@@ -42,7 +43,8 @@ local function run(branch, fullquality, percent, duration)
       explosives = {}, ["fluid-handling"] = {}
     },
     item = {
-      thruster = {type = "item", name = "thruster", icon = original.icon, subgroup = "space"},
+      accumulator={},battery={},["steam-turbine"]={},["electric-engine-unit"]={},
+      thruster = {type = "item", name = "thruster", icon = original.icon, order = "f", subgroup = "space"},
       ["rocket-fuel"] = {icon = "__base__/graphics/icons/rocket-fuel.png"},
       pump = {}, ["processing-unit"] = {}, explosives = {}, ["steel-plate"] = {}
     },
@@ -65,6 +67,9 @@ local function run(branch, fullquality, percent, duration)
     end
   end
 
+  for _, name in ipairs{"nuclear-power","electric-energy-accumulators","electric-engine"} do
+    data.raw.technology[name]={}
+  end
   local function execute(script_file) return dofile(src.."/"..script_file..".lua") end
   local orig=table.deepcopy(data.raw)
   execute('settings')
@@ -107,7 +112,7 @@ local function run(branch, fullquality, percent, duration)
   for _, field in ipairs(retained) do
     assert(table.compare(drive[field], vanilla[field]), field)
   end
-  assert(drive.graphics_set.animation.tint.b==1)
+  assert(table.compare(drive.graphics_set,vanilla.graphics_set))
   assert(table.compare(drive.graphics_set.flame_effect,vanilla.graphics_set.flame_effect))
   assert(table.compare(drive.graphics_set.working_visualisations,vanilla.graphics_set.working_visualisations))
   assert(drive.minable.result==c.engine and drive.placeable_by.item==c.engine and engineitem.place_result==drive.name)
@@ -129,17 +134,28 @@ local function run(branch, fullquality, percent, duration)
     assert(r.results[1].name==r.name and raw.item[r.name])
     for _,i in ipairs(r.ingredients) do assert(raw.item[i.name],i.name) end
   end
-  local paths={}
-  local function collect(p)
-    if type(p)=='table' then for k,v in pairs(p) do collect(v) end
-    elseif type(p)=='string' and p:find('.png',1,true) then paths[p]=true end
+  local generator,cell=raw["burner-generator"][c.generator],raw.item[c.cell]
+  assert(generator.max_power_output=="5MW" and generator.max_health==500)
+  assert(cell.weight==20000 and cell.stack_size==50 and tonumber(cell.fuel_value:match("[%d.]+"))==100)
+  assert((branch=="20" and cell.fuel_category or cell.fuel_categories[1])==generator.burner.fuel_categories[1])
+  assert(generator.energy_source.usage_priority=="secondary-output")
+  for _,pre in ipairs(raw.technology[c.power_tech].prerequisites) do assert(raw.technology[pre],pre) end
+  for _,name in ipairs{c.generator,c.cell} do
+    local r=raw.recipe[name]
+    assert(not r.enabled and not r.allow_productivity and r.results[1].name==name)
+    for _,ingredient in ipairs(r.ingredients) do assert(raw.item[ingredient.name],ingredient.name) end
   end
-  collect(orig)
-  for _,p in pairs{tech,engineitem,pack,drive} do
-    assert(not p.icon and #p.icons==2)
-    for _,icon in ipairs(p.icons) do assert(paths[icon.icon],icon.icon) end
+  local function asset(path)
+    local filename=path:gsub("^__NauvisCartridgeThruster__",src)
+    local file=assert(io.open(filename,"rb"))
+    assert(file:read(8)=="\137PNG\r\n\26\n",filename)
+    file:close()
   end
-
+  for _,p in ipairs{tech,engineitem,pack,drive,cell,generator,raw.technology[c.power_tech]} do
+    asset(p.icon)
+  end
+  for _,layer in ipairs(generator.animation.layers) do asset(layer.filename) end
+  for _,indicator in pairs(raw.sprite) do asset(indicator.filename) end
   -- 按原型耗量独立计算飞行时间，和模组显示的余量比较。
   local st={on_the_path=3,waiting_for_departure=4,no_schedule=5,no_path=6,waiting_at_station=7,paused=8}
   local ev={on_space_platform_built_entity=1,on_built_entity=2,on_robot_built_entity=3,script_raised_built=4,script_raised_revive=5,on_entity_cloned=6,on_space_platform_changed_state=7}
@@ -151,7 +167,19 @@ local function run(branch, fullquality, percent, duration)
   prototypes={quality=raw.quality}
   storage={}
   local callbacks={}
-  local init,config,update
+  local init,config,step
+  local time=0
+  local function update(duration)
+    for _=1,(duration or 30) do
+      time=time+1
+      step{tick=time}
+    end
+  end
+  rendering={draw_sprite=function(options)
+    local lamp={sprite=options.sprite,valid=true}
+    lamp.destroy=function() lamp.valid=false end
+    return lamp
+  end}
   script={
     active_mods={base=mods.base},
     on_init=function(f) init=f end,
@@ -161,7 +189,7 @@ local function run(branch, fullquality, percent, duration)
       if filters then assert(filters[1].filter=="name" and filters[1].name==c.engine) end
       callbacks[id]=f
     end,
-    on_nth_tick=function(n,f) assert(n==30) update=f end
+    on_nth_tick=function(n,f) assert(n==1) step=f end
   }
   execute("control")
   local function platform(id,stock)
@@ -185,10 +213,10 @@ local function run(branch, fullquality, percent, duration)
     end
     surface.find_entities_filtered=function(filter)
       surface.scans=surface.scans+1
-      assert(filter.name==c.engine)
+      assert(filter.name[1]==c.engine and filter.name[2]==c.generator)
       local list={}
       for _,ent in ipairs(surface.entities) do
-        if ent.name==filter.name and ent.valid then list[#list+1]=ent end
+        if ent.name==c.engine and ent.valid then list[#list+1]=ent end
       end
       return list
     end
@@ -228,15 +256,14 @@ local function run(branch, fullquality, percent, duration)
   local function change(p,new)
     local old=p.state
     p.state=new
-    callbacks[ev.on_space_platform_changed_state]{platform=p,old_state=old}
+    callbacks[ev.on_space_platform_changed_state]{platform=p,old_state=old,tick=time}
   end
   local function tick(p,n)
-    assert(n%30==0)
-    for _=1,n,30 do
+    for _=1,n do
       if p.state==st.on_the_path and not p.paused then
         for _,e in ipairs(p.surface.entities) do
           if e.valid and e.name==c.engine then
-            local burn=30*(1+0.3*e.quality.level)*drive.max_performance.fluid_usage
+            local burn=(1+0.3*e.quality.level)*drive.max_performance.fluid_usage
             local used=math.min(burn,left(e))
             for _,key in ipairs{c.fuel,c.oxidizer} do
               e.fluids[key]=math.max(0,(e.fluids[key] or 0)-used)
@@ -247,10 +274,11 @@ local function run(branch, fullquality, percent, duration)
           end
         end
       end
-      update()
+      update(1)
     end
   end
   local function label(e,key)
+    assert(e.custom_status,"未刷新 "..key)
     assert(e.custom_status.label[1]=='nct.'..key, e.custom_status.label[1]..' != '..key)
     return table.unpack(e.custom_status.label,2)
   end
@@ -321,7 +349,7 @@ local function run(branch, fullquality, percent, duration)
   update()
   assert(b.inv.removed==1 and left(b1)==duration*60)
   b1.valid=false
-  update()
+  update(150)
   assert(not storage.ships[3])
   local b2=add(b)
   callbacks[ev.on_space_platform_built_entity]{entity=b2}
@@ -335,7 +363,7 @@ local function run(branch, fullquality, percent, duration)
   update()
   assert(b.inv.removed==2)
   b.surface.valid=false
-  update()
+  update(150)
   assert(not storage.ships[3])
   -- 若脚本放置推进器时未触发建造事件，应在启航时重新发现。
   local d=platform(4,{normal=1})
@@ -343,7 +371,7 @@ local function run(branch, fullquality, percent, duration)
   change(d,st.on_the_path)
   assert(d.inv.removed==1 and left(d1)>0)
   d.hub.valid=false
-  update()
+  update(150)
   assert(not storage.ships[4])
   if fullquality then
     local p=platform(5,{normal=1,uncommon=1,legendary=1})
@@ -358,6 +386,8 @@ local function run(branch, fullquality, percent, duration)
     assert(p.inv.stock.legendary==0 and left(e)>0)
     tick(p,duration*60)
     assert(math.abs(e.burned-duration*60*4.8)<0.005 and p.inv.removed==3)
+    assert(left(e)<0.001)
+    tick(p,30)  -- 各船的供料灯在各自的半秒时段内刷新
     label(e,'empty')
     local f=platform(6,{legendary=2})
     local fe=add(f,'legendary')

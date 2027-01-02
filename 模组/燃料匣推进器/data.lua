@@ -3,27 +3,22 @@ local copy = table.deepcopy
 local original = data.raw.thruster.thruster
 local original_item = data.raw.item.thruster
 local rocket = data.raw.item["rocket-fuel"]
-local tint = {r = 0.54, g = 0.93, b = 1, a = 1}
-local warm = {r = 1, g = 0.84, b = 0.55, a = 1}
+local graphics = "__NauvisCartridgeThruster__/graphics/"
+local engine_icon = graphics .. "icons/thruster.png"
+local cartridge_icon = graphics .. "icons/cartridge.png"
 
--- 图标和动画引用玩家本机已安装的游戏资源。
-local engine_icons = {
-  {icon = "__space-age__/graphics/icons/thruster.png", icon_size = 64, tint = tint},
-  {icon = "__base__/graphics/icons/rocket-fuel.png", icon_size = 64, scale = 0.25, shift = {8, 8}}
-}
-local cartridge_icons = {
-  {icon = "__base__/graphics/icons/rocket-fuel.png", icon_size = 64, tint = warm},
-  {icon = "__space-age__/graphics/icons/thruster.png", icon_size = 64, scale = 0.26, shift = {8, 8}, tint = tint}
-}
 -- 原型阶段的本地化参数须为字符串，运行时计算仍使用数值。
 local percent, seconds = tostring(c.percent), tostring(c.seconds)
 local engine_description = {"nct.drive-info", percent, seconds}
 local pack_description = {"nct.pack-info", seconds}
 
+-- 完整继承本机推进器的机身、工作灯、尾焰、烟雾、音效和受损效果。
+-- 不改 graphics_set 的帧数、播放速度、图层或位置，避免与喷口错位。
 local drive = copy(original)
 drive.name = c.engine
-drive.icon = nil
-drive.icons = copy(engine_icons)
+drive.icons = nil
+drive.icon = engine_icon
+drive.icon_size = 128
 drive.localised_name = {"entity-name." .. c.engine}
 drive.localised_description = engine_description
 drive.minable = {mining_time = 0.1, result = c.engine}
@@ -33,7 +28,7 @@ drive.fast_replaceable_group = nil
 drive.factoriopedia_simulation = nil
 drive.factoriopedia_alternative = nil
 
--- 封闭两个液槽，相邻推进器也不互通。保留原版放置限制、受损效果、尾焰、灯光、音效和平台控制。
+-- 封闭两个液槽，相邻推进器也不互通。原版管口的连接图层不会被激活。
 local max_level = 5
 for _, quality in pairs(data.raw.quality or {}) do
   max_level = math.max(max_level, quality.level or 0)
@@ -55,15 +50,22 @@ drive.oxidizer_fluid_box = chamber(c.oxidizer)
 local efficiency = 2 * 0.51 * c.percent / 100
 drive.min_performance = {fluid_volume = 0.1, fluid_usage = 1, effectivity = efficiency}
 drive.max_performance = {fluid_volume = 0.8, fluid_usage = 1, effectivity = efficiency}
-local body = drive.graphics_set and drive.graphics_set.animation
-if body and not body.layers then
-  body.tint = {r = 0.67, g = 0.93, b = 1, a = 1}
+
+-- Alt 模式的独立状态牌。四行分别对应待命、供料、无备匣和缺料。
+for row, key in ipairs({"idle", "flying", "last", "empty"}) do
+  data:extend({{
+    type = "sprite", name = "nct-indicator-" .. key,
+    filename = graphics .. "entity/indicator.png",
+    width = 88, height = 32, x = 0, y = (row - 1) * 32
+  }})
 end
 
 local item = copy(original_item)
 item.name = c.engine
-item.icon = nil
-item.icons = copy(engine_icons)
+item.icons = nil
+item.icon = engine_icon
+item.icon_size = 128
+item.pictures = nil
 item.localised_name = {"entity-name." .. c.engine}
 item.localised_description = engine_description
 item.place_result = c.engine
@@ -75,7 +77,8 @@ item.stack_size = 10
 local pack = {
   type = "item",
   name = c.cartridge,
-  icons = copy(cartridge_icons),
+  icon = cartridge_icon,
+  icon_size = 128,
   localised_description = pack_description,
   subgroup = item.subgroup,
   order = (original_item.order or "f[thruster]") .. "-b[nct]",
@@ -89,6 +92,8 @@ local pack = {
 local drive_recipe = {
   type = "recipe",
   name = c.engine,
+  icon = engine_icon,
+  icon_size = 128,
   enabled = false,
   localised_name = item.localised_name,
   localised_description = engine_description,
@@ -105,6 +110,8 @@ local drive_recipe = {
 local pack_recipe = {
   type = "recipe",
   name = c.cartridge,
+  icon = cartridge_icon,
+  icon_size = 128,
   enabled = false,
   localised_name = {"item-name." .. c.cartridge},
   localised_description = pack_description,
@@ -134,10 +141,8 @@ end
 local research = {
   type = "technology",
   name = c.technology,
-  icons = {
-    {icon = "__space-age__/graphics/technology/space-platform-thruster.png", icon_size = 256, tint = tint},
-    {icon = "__base__/graphics/technology/rocket-fuel.png", icon_size = 256, scale = 0.24, shift = {32, 32}}
-  },
+  icon = graphics .. "technology/propulsion.png",
+  icon_size = 256,
   localised_description = {"nct.research-info", percent, seconds},
   prerequisites = {"space-platform-thruster", "explosives", "fluid-handling"},
   effects = {
@@ -154,3 +159,5 @@ local research = {
   }
 }
 data:extend({drive, item, pack, drive_recipe, pack_recipe, research})
+
+require("nct_power")

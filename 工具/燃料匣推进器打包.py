@@ -1,10 +1,11 @@
-"""从同一份燃料匣推进器源码生成 2.1 和 2.0 安装包。"""
+"""从同一份舰载动力与供电源码生成 2.1 和 2.0 安装包。"""
 import configparser
 import json
 from pathlib import Path
 import re
 import runpy
 import shutil
+import struct
 import tempfile
 
 
@@ -28,7 +29,30 @@ def translation_keys(language):
     return keys
 
 
+def check_graphics():
+    # 无界面游戏不会渲染贴图，单独核对 Lua 切片要求的图集尺寸。
+    sizes = {
+        "thumbnail.png": (256, 256),
+        "graphics/entity/cabinet.png": (200, 212),
+        "graphics/entity/shadow.png": (228, 152),
+        "graphics/entity/rotor.png": (80 * 8, 80 * 8),
+        "graphics/entity/indicator.png": (88, 32 * 4),
+        "graphics/entity/full.png": (88, 32),
+    }
+    for icon in ("cartridge", "thruster", "generator", "power-cell"):
+        sizes[f"graphics/icons/{icon}.png"] = (128, 128)
+    for tech in ("propulsion", "power"):
+        sizes[f"graphics/technology/{tech}.png"] = (256, 256)
+    for path, expected in sizes.items():
+        with (SOURCE / path).open("rb") as file:
+            header = file.read(24)
+        if (len(header) != 24 or header[:8] != b"\x89PNG\r\n\x1a\n"
+                or struct.unpack(">II", header[16:24]) != expected):
+            raise ValueError(f"{path} 必须为 {expected[0]}×{expected[1]} 的 PNG")
+
+
 def build_packages():
+    check_graphics()
     chinese = translation_keys("zh-CN")
     english = translation_keys("en")
     for key in sorted(chinese.keys() | english.keys()):

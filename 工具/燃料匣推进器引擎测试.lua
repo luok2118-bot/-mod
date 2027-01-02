@@ -61,11 +61,91 @@ local function count(z)
   end
   return n
 end
+local cell, gen = "nct-power-cartridge", "nct-cartridge-generator"
+local function install(z, item, x, y, quality)
+  local args = {name=item, position={x,y}, force="player", quality=quality or "normal", raise_built=true}
+  assert(z.p.surface.can_place_entity(args), item)
+  return assert(z.p.surface.create_entity(args), item)
+end
+local function supply(z, n, load, panels, quality)
+  z.g = install(z,gen,6.5,1.5,quality)
+  z.load = install(z,"nct-test-load-"..load,-6,1)
+  z.initial = n
+  if n>0 then add(z.inv,cell,n) end
+  for j=1,panels do install(z,"solar-panel",-8.5+3*(j-1),-8.5) end
+  assert(not z.g.burner.inventory.can_insert{name=pack,count=1})
+  assert(not z.g.burner.inventory.can_insert{name="rocket-fuel",count=1})
+  return z
+end
+local function energy(z)
+  return (z.initial-z.inv.get_item_count(cell)-z.g.burner.inventory.get_item_count(cell))*100
+    - z.g.burner.remaining_burning_fuel/1000000
+end
+local function mode(z)
+  return assert(z.g.custom_status).label[1]
+end
+local function near(x,y)
+  assert(math.abs(x-y)<0.02,tostring(x).." ≠ "..tostring(y))
+end
+local function power_test(t,a,b)
+  if t == 1 then
+    assert(not game.surfaces.nauvis.can_place_entity{name=gen,force="player",position={0,0}})
+    storage.cell = plant(24,"chemical-plant",cell,{["rocket-fuel"]=1,battery=1,["steel-plate"]=1})
+    storage.machine = plant(32,"assembling-machine-3",gen,{
+      ["steam-turbine"]=1,accumulator=5,["electric-engine-unit"]=10,["processing-unit"]=5,["steel-plate"]=10})
+    supply(a,20,2,6)
+    supply(b,0,5,0)
+    storage.solar = supply(ship("日照"),5,1,6)
+    storage.multi = supply(ship("并联"),40,7,0)
+    storage.other = install(storage.multi,gen,-6.5,-4.5)
+    storage.quality = supply(ship("传说"),40,7,0,"legendary")
+  end
+  local solar,multi,quality=storage.solar,storage.multi,storage.quality
+  if t <= 900 then
+    storage.cell.energy=1000000
+    storage.machine.energy=1000000
+  end
+  if t==180 then
+    assert(b.load.energy==0 and mode(b)=="nct.power-empty")
+    assert(mode(solar)=="nct.power-idle")
+    assert(quality.g.prototype.get_max_energy_production("legendary")*60 > 12499999)
+    assert(multi.g.burner.remaining_burning_fuel>0 and storage.other.burner.remaining_burning_fuel>0)
+    assert(multi.load.energy>110000 and quality.load.energy>110000)
+    a.sample,solar.sample=energy(a),energy(solar)
+    add(b.inv,cell,1)
+  elseif t==420 then
+    near(energy(a)-a.sample,0.92*4)
+    near(energy(solar)-solar.sample,0)
+    assert(mode(a)=="nct.power-online" and mode(b)=="nct.power-low")
+    assert(b.load.energy>80000 and b.inv.get_item_count(cell)==0)
+    report("太阳能优先、按需输出、双机并联、传说功率和冷启动通过")
+  elseif t==900 then
+    assert(storage.cell.get_output_inventory().remove{name=cell,count=1}==1)
+    assert(storage.machine.get_output_inventory().remove{name=gen,count=1}==1)
+    report("地面制造电源匣和匣式发电机通过")
+  elseif t==1580 then
+    assert(mode(b)=="nct.power-empty" and b.load.energy==0)
+    assert(b.inv.get_item_count("rocket-fuel")==7)
+    add(b.inv,cell,15,"legendary")
+  elseif t==1920 then
+    assert(b.load.energy>80000 and mode(b)=="nct.power-full",mode(b))
+    assert(b.g.burner.remaining_burning_fuel>0 and b.inv.get_item_count{name=cell,quality="legendary"}==14)
+    assert(solar.inv.get_item_count(cell)==4 and mode(solar)=="nct.power-idle")
+    report("供电通过，停靠发电、耗尽复电、满载告警及分匣供料正常")
+  end
+  if t%10==0 then
+    for _,z in ipairs{solar,multi,quality} do
+      for _,rock in pairs(z.p.surface.find_entities_filtered{type="asteroid"}) do rock.destroy() end
+    end
+  end
+end
 local function run(t)
   if t == 1 then
     local f = game.forces.player
     assert(not f.recipes[pack].enabled and not f.recipes[drive].enabled, "研究前已解锁配方")
+    assert(not f.recipes[cell].enabled and not f.recipes[gen].enabled)
     f.research_all_technologies()
+    assert(f.technologies["nct-ship-electricity"].researched and f.recipes[gen].enabled and f.recipes[cell].enabled)
     assert(f.technologies[tech].researched and f.recipes[pack].enabled and f.recipes[drive].enabled)
     storage.chem = plant(8, "chemical-plant", pack, {["rocket-fuel"]=1, explosives=2, ["steel-plate"]=1})
     storage.asm = plant(16, "assembling-machine-3", drive, {thruster=1, pump=2, ["processing-unit"]=5})
@@ -74,6 +154,7 @@ local function run(t)
   end
   local a, b = storage.a, storage.b
   if not a then return end
+  power_test(t,a,b)
   if t <= 500 then
     storage.chem.energy = 1000000
     storage.asm.energy = 1000000
@@ -136,13 +217,14 @@ local function run(t)
     if a.p.space_location.name=="vulcanus" then
       if not a.at then
         a.at = {stock=count(a), left=left(a.engines[1]), tick=t}
-        report("到达火神星，余匣 "..count(a))
+        report("到达祝融星，余匣 "..count(a))
       elseif t > a.at.tick + 2 then
         assert(count(a)==a.at.stock and left(a.engines[1])==a.at.left, "停站耗料")
       end
     elseif a.p.space_location.name=="nauvis" and a.at then
       assert(count(a)<a.at.stock and count(a)>0)
       assert(a.inv.get_item_count("rocket-fuel")==7 and count(b)==0)
+      assert(a.load.energy>30000 and a.inv.get_item_count(cell)<a.initial and a.inv.get_item_count(cell)>0)
       a.done=true
       a.p.paused=true
       report("往返通过，返回母星时剩余 "..count(a).." 匣")

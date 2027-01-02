@@ -16,7 +16,7 @@
 - `模组/`：Mod 源码根目录，子目录名可用中文。当前包含六个 Mod：
   - `模组/画质修复`：内部名称 `graphics-fix`，状态命令 `/graphics-fix-status`（预开发模板）。
   - `模组/环太平洋`：内部名称 `pacific-rim`，状态命令 `/pacific-rim-status`；在电磁工厂生产 GPT/CLAUDE/DEEPSEEK 机甲，经前线集结后自动进攻原版虫巢，设计见 `文档/环太平洋设计.md`。
-  - `模组/燃料匣推进器`：内部名称 `NauvisCartridgeThruster`，在地面生产燃料匣，专用推进器从平台枢纽自动取用。
+  - `模组/燃料匣推进器`：内部名称 `NauvisCartridgeThruster`，显示名「母星补给 · 舰载动力与供电」。推进器和匣式发电机从本平台枢纽分别取用推进燃料匣与舰载电源匣。
   - `模组/LK自定义模组系列`：内部名称 `lk-custom-mod-series`，系列入口，本身不含原型，依赖下面两个 LK 子模组。
   - `模组/LK弹药喷火塔`：内部名称 `lk-flamethrower-ammo`，用机械臂装填火焰弹药。
   - `模组/LK资源分布自定义`：内部名称 `lk-resource-zero`，在启动设置中覆盖新地图/新地表的资源分布。
