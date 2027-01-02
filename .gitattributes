@@ -1,0 +1,2 @@
+# Moon 超市的 SHA256SUMS 按 LF 计算，固定使用 LF 检出，避免 Windows 的 autocrlf 改写校验和。
+Moon超市/** text eol=lf

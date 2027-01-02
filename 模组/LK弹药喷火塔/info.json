@@ -1,0 +1,13 @@
+{
+  "name": "lk-flamethrower-ammo",
+  "version": "1.0.0",
+  "title": "LK弹药喷火塔",
+  "author": "LK",
+  "contact": "",
+  "homepage": "",
+  "factorio_version": "2.1",
+  "dependencies": [
+    "base >= 2.1"
+  ],
+  "description": "LK 个人制作、使用、维护。用机械臂装填由原油/重油/轻油制成的火焰弹药，不接管道；消耗与伤害同原版液体喷火塔一致。\n原型名与旧版 ammo-flamethrower-turret 完全一致，可无缝替换。"
+}

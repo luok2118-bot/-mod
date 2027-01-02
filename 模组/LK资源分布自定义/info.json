@@ -1,0 +1,14 @@
+{
+  "name": "lk-resource-zero",
+  "version": "0.2.0",
+  "title": "LK资源分布自定义",
+  "author": "LK",
+  "contact": "",
+  "homepage": "",
+  "factorio_version": "2.1",
+  "dependencies": [
+    "base >= 2.1",
+    "? space-age >= 2.1"
+  ],
+  "description": "LK 个人制作、使用、维护。启动设置里可为每种资源填写分布百分比：-1 = 不覆盖，0 = 不生成，1~600 = 自定义数值（支持小数）。\n新建游戏/新地表时覆盖地图生成参数，并保证这些非原版数值真正生效；只影响之后新建的地图，已生成的区块不变。"
+}

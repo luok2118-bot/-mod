@@ -1,0 +1,10 @@
+# Local work products / caches (not part of the Moon Logic V2 supermarket code)
+.tmp/
+__pycache__/
+*.pyc
+
+# Unrelated local mod workspaces kept beside this project
+lk-custom-mod-series/
+lk-data-tweaks/
+lk-flamethrower-ammo/
+lk-resource-zero/

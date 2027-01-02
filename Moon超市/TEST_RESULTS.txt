@@ -1,0 +1,85 @@
+Moon Logic V3.4.0 / 2027-01-01
+python3 run_tests.py (Lua 5.4 shared library, offline)
+
+Delivery model: inserter queue 0s, flight 85s, finished 90s, 0 returns, 0 recipe changes
+Delivery model: inserter queue 245s, flight 210s, finished 460s, 0 returns, 0 recipe changes
+Delivery model: express-transport-belt queue 0s, flight 215s, finished 220s, 0 returns, 0 recipe changes
+Healthy model: 10 machines, 178 productive polls, 40.0 device samples, all requests at 25 crafts per box
+Foundry model: 10 machines, 178 enabled polls, 41 device samples, 0 assembler orders
+Priority model: two cold-start orders x 1200s without free robots, 0 assembler dispatches for reserved belts
+Wired fault model: 14400 polls, 12638 enabled, 135 forced stops
+Shared bus: 30 groups x 1 boxes x 3600 polls, 0 priming polls, 79269 enabled polls
+Shared bus: 30 groups x 10 boxes x 3600 polls, 4808 priming polls, 40046 enabled polls
+PASS: 393 V3 offline Lua integration assertions
+
+The test runner executes the production scripts with simulated signal and
+equipment inputs. The two shared bus runs cover 216,000 signal-only group
+polls. Another 14,400 polls use mock wired equipment, including generated
+arrivals. Enabled polls measure commands, not production throughput.
+
+V3.4 machine priority and foundry tests
+- Simulated 1,200 consecutive seconds with zero available robots in each of
+  two cold-start execution orders. A competing assembler had a complete kit
+  and the same previous recipe. It issued no requests and never enabled the
+  reserved belt. Two separate half-kits did not release the foundry. A complete
+  kit in one requester did.
+- Simulated 180 polls with ten foundries and ample materials. Two drain polls
+  and 178 enabled polls. Each enabled poll requested 80 crafts per chest for
+  the fixture's speed-4, 0.5-second recipe. The assembler had no orders.
+- Role tests include six solid belt-family names, another compatible mod item,
+  wet and dry routes, oil assembler, electromagnetic plant, incompatible
+  recipes, matching products with different recipe names, peer expiry,
+  equal-tier groups, different priorities, an unrelated circuit, no matching
+  machine, no chest, technology changes, blacklists, corrupted inputs, save/load,
+  discovery beyond the supply accounting limit and loss of the input bus.
+- A running assembler waits for its first local completion before handing off.
+  During preparation a new unverified claim holds the start, and a verified
+  claim cancels the unstarted order. A 24-target test covers cold lookup
+  budgets, cache renewal, a busy foundry and a same-size change of targets.
+- All four actual presets share the same program. master.lua unchanged.
+
+Additional V3.4 checks outside the suite
+- Compared 3,600 one-second polls with V3.3.0 (0e825c578b61) on a simulated
+  red bus without a specialty group. Ten assemblers and ten stocked requesters,
+  two declining deficits, ample supply. Every red and green command matched.
+  Both enabled 3,560 polls, changed recipes 19 times after the first selection,
+  requested a summed 89,000 rounds per box and sampled devices 867 times.
+- Replayed the hero-turret name collision with Moon 0.1.12 input functions
+  and the current master and group programs. The valid inserter order survived.
+
+V3.3 policy tests retained in V3.4
+- 1,200 consecutive seconds with no free robots and two active demands.
+  Both group scripts keep the same request, A=0, no new recipe. A split kit
+  and an assigned delivery do not count as a delivered kit. One complete
+  chest releases the recipe. Another 4,100 seconds without a local completion
+  do not unlock any rotation. A completed cycle while robots are busy also
+  holds. Once capacity is available, a completed cycle can hand off.
+- Independent supply checks at selection and dispatch. Tests include stale
+  public stock, quantity caps, buffer permissions, split networks, outward
+  pickups, missing or restored visible oil and loss of material during staging.
+- Competing groups run in both orders. When two groups share enough stock for
+  just one order, only one issues requests. A separate network is independent.
+  Holds expire on loss of a peer or clear on stop. Inbound and held items are
+  subtracted from pending quantities. These records cannot lock game inventory.
+- Safety interlocks still override staging and an unconfirmed first craft.
+  The tests also cover reload, loss of telemetry, revoked recipes, another
+  group delivering, output blockage, oscillating progress and late dispatch.
+- Both child scripts have the same scheduler. No changes to master.lua.
+
+Historical V3.3.0 comparisons to V3.2.0 (e801669d5c48)
+- Two demands, four empty requesters and all robots busy for 20 minutes.
+  V3.2.0 enabled four empty runs, changed recipes three times and cancelled
+  three loads. V3.3.0 enabled no empty runs, changed no recipes and cancelled
+  no loads. First complete kit in a single chest enabled production at t=1202.
+- With a kit already present before every activation, ten requesters and ten
+  machines, 3,600 one-second polls with ample supplies and declining deficits:
+  all red and green commands matched. Both versions enabled 3,560 polls,
+  changed recipes 19 times and requested a summed 89,000 rounds per box.
+  V3.3.0 sampled devices 867 times. This comparison does not assume equal
+  start times when a real delivery is still outstanding.
+- Mock circuit with the Moon Logic 2 0.1.12 input functions from commit
+  b4a42c81cc4f542ef19ff12e0d1b2a503fa1209a of chilla55/Moon-Logic-2:
+  the valid inserter order survived the hero-turret item/recipe collision.
+
+No real Factorio save or live LuaObjects were available. Device API behavior,
+actual robot trips, pipe flow, inserter routing and UPS remain unverified.

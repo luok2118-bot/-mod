@@ -1,0 +1,15 @@
+{
+  "name": "lk-custom-mod-series",
+  "version": "0.3.1",
+  "title": "LK自定义模组系列",
+  "author": "LK",
+  "contact": "",
+  "homepage": "",
+  "factorio_version": "2.1",
+  "dependencies": [
+    "base >= 2.1",
+    "lk-flamethrower-ammo >= 1.0.0",
+    "lk-resource-zero >= 0.2.0"
+  ],
+  "description": "LK 个人制作、使用、维护的模组合集入口。本模组本身不含任何原型，只负责把系列里的模组一起启用。\n当前包含：① LK弹药喷火塔；② LK资源分布自定义。\n只想用其中一部分时：禁用本模组，单独启用需要的子模组即可。"
+}

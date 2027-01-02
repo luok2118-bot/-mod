@@ -1,0 +1,8 @@
+---------------------------------------------------------------------------------------------------
+Version: 1.0.0
+Date: 2026-12-13
+
+  Info:
+    - 从 lk-custom-mod-series 0.1.0 拆出，成为独立内容模组。
+    - 内容与旧 ammo-flamethrower-turret 0.2.6 完全相同；所有 prototype 名字保持不变
+      （ammo-flamethrower-turret、flame-ammo-*、flame-stream-*、科技同名），旧存档可直接兼容。
