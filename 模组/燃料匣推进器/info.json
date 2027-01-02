@@ -1,0 +1,13 @@
+{
+  "name": "NauvisCartridgeThruster",
+  "version": "2.1.0",
+  "factorio_version": "2.1",
+  "title": "母星补给 · 燃料匣推进器",
+  "author": "工作台（Codex）",
+  "description": "在地面化工厂预装燃料匣，用火箭送上太空。新推进器从平台枢纽自动取用燃料匣，无需管线和船上制油设施。原版推进器仍可独立使用。",
+  "dependencies": [
+    "base >= 2.1.0",
+    "space-age >= 2.1.0"
+  ],
+  "space_travel_required": true
+}
